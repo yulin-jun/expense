@@ -31,11 +31,11 @@ mybatis:
   configuration:
     map-underscore-to-camel-case: true
     # 下划线转驼峰：user_name -> userName
-  type-aliases-package: com.backend.entity
+  type-aliases-package: com.expense.entity
 
 # 日志级别（开发期便于观察 SQL 与参数）
 logging:
   level:
-    com.backend: debug
+    com.expense: debug
   pattern:
     console: "%d{HH:mm:ss.SSS} %-5level %logger{20} - %msg%n"

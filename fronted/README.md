@@ -11,7 +11,6 @@ npm install          # 安装依赖
 npm run dev          # 开发服务器 http://localhost:5318（/api 代理到后端，保留热更新）
 npm run build        # 构建并输出到 ../backend/src/main/resources/static（供后端单端口托管）
 npm run build:dist   # 构建到独立 dist/ 目录（供 Nginx 部署）
-npm run gen:dict     # 后端字典枚举变更后，重新生成 src/constants/dict.js
 ```
 
 ## 两种访问方式
@@ -27,11 +26,10 @@ npm run gen:dict     # 后端字典枚举变更后，重新生成 src/constants/
 | --- | --- |
 | `src/api/request.js` | Axios 实例与拦截器，`baseURL` 为 `/api`。表单提交必须走 `postForm()`（后端按 `@RequestParam` 绑定，传 JSON 会失败）；`Authorization` 头不带 `Bearer` 前缀 |
 | `src/api/*.js` | 按后端资源拆分的接口契约，未实现模块在文件头已标注状态 |
-| `src/stores/dict.js` | 字典两级数据源：`constants/dict.js` 兜底 + `GET /api/dict/all` 覆盖 |
-| `src/router/index.js` | history 模式；路由表即菜单来源，`meta.icon` 存在即进入侧边栏 |
+| `src/stores/dict.js` | 字典唯一来源为 `GET /api/dict/all`，无本地副本；路由守卫在进入页面前加载，失败时布局层提示并可重试 |
+| `src/router/index.js` | history 模式；路由表即菜单来源，`meta.icon` 存在即进入侧边栏；守卫负责登录校验与字典预加载 |
 | `src/views/Placeholder.vue` | 待接入模块的统一占位页，列出规划接口与关联数据表 |
 | `src/styles/index.css` | 设计变量与 Element Plus 主题变量覆盖 |
-| `scripts/gen-dict.mjs` | 解析 `../backend` 的 Java 枚举生成字典常量 |
 
 ## 与后端联调
 
@@ -42,4 +40,6 @@ npm run gen:dict     # 后端字典枚举变更后，重新生成 src/constants/
 生产态：浏览器 → Spring Boot (server.port) 同源直连 /api
 ```
 
-代理目标在 `.env.development` 中通过 `VITE_PROXY_TARGET` 调整。**若修改后端 `server.port`，此处需同步更新**，否则开发态代理会指向旧端口。
+代理目标由 `vite.config.js` **自动读取** `../backend/src/main/resources/application.yml` 的 `server.port`，改后端端口无需同步修改前端配置。仅当后端跑在其他机器/容器上时，才在 `.env.development` 中显式设置 `VITE_PROXY_TARGET` 覆盖。
+
+> 端口是运行时可配的，因此前端**不会**在提示语里写死端口；网络异常时会回显实际请求目标，便于定位。

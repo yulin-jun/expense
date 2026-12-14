@@ -53,6 +53,23 @@ export function postForm(url, data, config = {}) {
 /** 避免 401 并发触发多次跳转 */
 let redirecting = false
 
+/**
+ * 把 baseURL + 请求路径拼成完整的请求目标，用于网络错误提示。
+ * 后端端口可通过 application.yml 的 server.port 修改，提示语不能写死端口；
+ * 生产环境 baseURL 为空（同源直连），只取 baseURL 会丢掉 /api 路径，故必须带 url。
+ * @param {{ baseURL?: string, url?: string }} [config]
+ * @returns {string}
+ */
+function resolveTarget(config) {
+  const base = config?.baseURL || ''
+  const url = config?.url || ''
+  try {
+    return new URL(`${base}${url}`, window.location.origin).href
+  } catch {
+    return window.location.origin
+  }
+}
+
 request.interceptors.request.use(
   (config) => {
     const token = getToken()
@@ -110,7 +127,10 @@ request.interceptors.response.use(
     } else if (error.code === 'ECONNABORTED') {
       message = '请求超时，请检查后端服务是否已启动'
     } else if (!error.response) {
-      message = '无法连接后端服务，请确认已在 8080 端口启动'
+      // 端口可配置，提示语回显真实请求地址（含路径），便于区分"没启动"与"端口/路径不对"。
+      const target = resolveTarget(error.config)
+      console.error('[request] 网络请求未收到响应：', target, error)
+      message = `无法连接后端服务（${target}）。请确认后端已启动，且 application.yml 的 server.port 与之一致`
     }
 
     const wrapped = new Error(message)

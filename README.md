@@ -57,10 +57,8 @@ expense/
 │   ├── src/api/               请求层（request.js + 按资源拆分，基址 /api）
 │   ├── src/stores/            user、dict
 │   ├── src/views/             Login、Register、Dashboard、claim/*、approval/*、Placeholder
-│   ├── src/constants/dict.js  字典兜底常量（npm run gen:dict 自动生成）
 │   ├── .env.development       开发态基址与代理目标
-│   ├── .env.production        构建态基址（同源 /api）
-│   └── scripts/gen-dict.mjs   从后端 Java 枚举生成前端常量
+│   └── .env.production        构建态基址（同源 /api）
 └── ocr/                       PaddleOCR 识别服务（当前被 .gitignore 排除）
     ├── ocr_engine.py          识别引擎封装
     ├── ocr_server.py          FastAPI 服务（/health、/ocr、/ocr/path）
@@ -117,7 +115,8 @@ mybatis:
 **端口即页面入口**：把 `port` 改为 `3000`，浏览器访问 `http://localhost:3000` 就是完整页面，无需再单独访问前端端口。
 端口优先级：环境变量 `SERVER_PORT` > `application.yml` > 默认值 8080。
 
-> ⚠️ 改端口后，开发态（Vite）需要同步修改 `fronted/.env.development` 的 `VITE_PROXY_TARGET`，否则代理仍指向旧端口。
+> 开发态（Vite 5318）的代理目标会**自动读取本文件的 `server.port`**，改端口后无需同步前端配置。
+> 前端提示语同样不写死端口，连接失败时会回显实际请求目标。
 
 > **版本强约束**：`pom.xml` 中 `mybatis-spring-boot-starter` 必须使用 **4.x**（当前 4.1.0）。
 > 3.0.x 的自动配置声明 `@AutoConfiguration(after = DataSourceAutoConfiguration.class)`，
@@ -202,7 +201,9 @@ cd ocr
   2. 响应拦截器直接返回 `Result.data`，业务失败抛 `Error(message)`，401 清凭证并整页跳登录；
   3. `showError()` 把 404 统一转成「该功能接口尚未在后端实现」，避免误导为系统故障。
 - 侧边菜单由路由表派生：新增页面只需在 `src/router/index.js` 注册路由并补 `meta.title` / `meta.icon`。
-- 字典采用「本地兜底常量 + 接口覆盖」两级数据源。**后端枚举变更后执行 `npm run gen:dict`** 重新生成 `src/constants/dict.js`。
+- 字典只有一个数据来源：`GET /api/dict/all`。前端不保存任何字典副本，`src/stores/dict.js` 在
+  路由守卫中登录后拉取一次并常驻内存，**后端枚举变更后无需改动前端**重新构建；刷新字典用界面右上角
+  「重新同步字典」，或直接刷新页面。
 
 ### 仓库
 

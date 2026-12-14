@@ -1,6 +1,6 @@
 <component name="ProjectRunConfigurationManager">
   <configuration default="false" name="Expense Dev" type="CompoundRunConfigurationType" factoryName="Compound">
-    <toRun name="Backend" type="SpringBootApplicationConfigurationType" />
+    <toRun name="Application" type="SpringBootApplicationConfigurationType" />
     <toRun name="Frontend Dev" type="js.build_tools.npm" />
     <method v="2" />
   </configuration>
