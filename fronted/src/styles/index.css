@@ -1,0 +1,261 @@
+/* ==========================================================================
+   全局样式与设计变量
+   说明：仅保留少量通用原子类；组件样式一律写在 .vue 的 scoped 块内，
+   主题色通过覆盖 Element Plus 的 CSS 变量完成，避免侵入组件内部结构。
+   ========================================================================== */
+
+:root {
+  /* 品牌色 */
+  --app-primary: #2f6bff;
+  --app-primary-light: #eaf0ff;
+  --app-primary-dark: #1f52d0;
+
+  /* 语义色 */
+  --app-success: #16a34a;
+  --app-warning: #d97706;
+  --app-danger: #dc2626;
+  --app-info: #64748b;
+
+  /* 中性色 */
+  --app-bg: #f4f6fa;
+  --app-surface: #ffffff;
+  --app-border: #e6eaf2;
+  --app-text: #1f2937;
+  --app-text-secondary: #5b667a;
+  --app-text-muted: #8a94a6;
+
+  /* 尺寸 */
+  --app-radius: 10px;
+  --app-radius-lg: 14px;
+  --app-header-height: 60px;
+  --app-sidebar-width: 224px;
+  --app-sidebar-collapsed-width: 64px;
+
+  --app-shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.06);
+  --app-shadow: 0 4px 16px rgba(15, 23, 42, 0.08);
+  --app-shadow-lg: 0 12px 32px rgba(15, 23, 42, 0.12);
+
+  /* Element Plus 主题对齐 */
+  --el-color-primary: #2f6bff;
+  --el-color-primary-light-3: #6d95ff;
+  --el-color-primary-light-5: #97b4ff;
+  --el-color-primary-light-7: #c1d1ff;
+  --el-color-primary-light-8: #d6e0ff;
+  --el-color-primary-light-9: #eaf0ff;
+  --el-color-primary-dark-2: #1f52d0;
+  --el-border-radius-base: 8px;
+  --el-font-family: 'Inter', 'PingFang SC', 'Microsoft YaHei', 'Helvetica Neue', Arial, sans-serif;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  font-family: var(--el-font-family);
+  font-size: 14px;
+  line-height: 1.6;
+  color: var(--app-text);
+  background: var(--app-bg);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+a {
+  color: var(--app-primary);
+  text-decoration: none;
+}
+
+/* 滚动条 */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #cbd5e1;
+  border-radius: 8px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #a8b3c4;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+/* 路由过渡 */
+.fade-slide-enter-active,
+.fade-slide-leave-active {
+  transition: opacity 0.18s ease, transform 0.18s ease;
+}
+
+.fade-slide-enter-from {
+  opacity: 0;
+  transform: translateY(6px);
+}
+
+.fade-slide-leave-to {
+  opacity: 0;
+  transform: translateY(-4px);
+}
+
+/* ---------- 通用原子类 ---------- */
+
+.flex {
+  display: flex;
+}
+
+.flex-center {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.flex-between {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.flex-1 {
+  flex: 1;
+  min-width: 0;
+}
+
+.text-muted {
+  color: var(--app-text-muted);
+}
+
+.text-secondary {
+  color: var(--app-text-secondary);
+}
+
+.text-small {
+  font-size: 12px;
+}
+
+.text-ellipsis {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.text-right {
+  text-align: right;
+}
+
+.mt-8 {
+  margin-top: 8px;
+}
+
+.mt-16 {
+  margin-top: 16px;
+}
+
+.mb-16 {
+  margin-bottom: 16px;
+}
+
+.amount {
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+
+.amount-danger {
+  color: var(--app-danger);
+}
+
+/* 面板：所有业务页面的外层容器 */
+.panel {
+  background: var(--app-surface);
+  border: 1px solid var(--app-border);
+  border-radius: var(--app-radius-lg);
+  box-shadow: var(--app-shadow-sm);
+}
+
+.panel + .panel {
+  margin-top: 16px;
+}
+
+.panel-body {
+  padding: 20px;
+}
+
+.panel-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--app-text);
+}
+
+.panel-title::before {
+  content: '';
+  width: 3px;
+  height: 14px;
+  border-radius: 2px;
+  background: var(--app-primary);
+}
+
+/* 表格工具条 */
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 12px;
+  padding: 16px 20px;
+  border-bottom: 1px solid var(--app-border);
+}
+
+/* 分页容器 */
+.pagination-bar {
+  display: flex;
+  justify-content: flex-end;
+  padding: 14px 20px;
+}
+
+/* 空状态 */
+.empty-block {
+  padding: 48px 20px;
+  text-align: center;
+  color: var(--app-text-muted);
+}
+
+/* 金额汇总条 */
+.summary-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 32px;
+  padding: 14px 20px;
+  background: #f8fafd;
+  border-top: 1px solid var(--app-border);
+}
+
+.summary-item {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.summary-item .label {
+  font-size: 13px;
+  color: var(--app-text-secondary);
+}
+
+.summary-item .value {
+  font-size: 18px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
