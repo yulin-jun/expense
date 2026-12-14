@@ -1,1 +1,165 @@
+# ==========================================================================
+# 费用报销审核系统 · 统一忽略规则
+# --------------------------------------------------------------------------
+# 位置：仓库根目录。子目录（backend / fronted / ocr）不再单独维护 .gitignore，
+# 新增规则请放入下方对应小节，避免多处规则互相覆盖导致「本地生效、他人失效」。
+# 检查某文件为何被忽略：git check-ignore -v <path>
+# ==========================================================================
+
+# --------------------------------------------------------------------------
+# 一、操作系统与编辑器临时产物
+# --------------------------------------------------------------------------
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+Thumbs.db
+ehthumbs.db
+desktop.ini
+*~
+*.swp
+*.swo
+*.bak
+
+# --------------------------------------------------------------------------
+# 二、IDE（IntelliJ IDEA / VS Code / Eclipse STS / NetBeans）
+#     注：.idea/.gitignore 与 backend/.idea/.gitignore 由 IDE 自行生成，保留即可
+# --------------------------------------------------------------------------
+.idea/
+*.iml
+*.ipr
+*.iws
+.history/
+*.code-workspace
+
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+
+### Eclipse / Spring Tool Suite ###
+.apt_generated
+.classpath
+.factorypath
+.project
+.settings/
+.springBeans
+.sts4-cache
+
+### NetBeans ###
+/nbproject/private/
+/nbbuild/
+/nbdist/
+/.nb-gradle/
+
+# --------------------------------------------------------------------------
+# 三、Java / Spring Boot / Maven（backend）
+# --------------------------------------------------------------------------
+target/
+!**/src/main/**/target/
+!**/src/test/**/target/
+
+build/
+!**/src/main/**/build/
+!**/src/test/**/build/
+
+### Maven Wrapper：jar 由 mvnw 首次执行时自动下载，不入库 ###
+.mvn/wrapper/maven-wrapper.jar
+!.mvn/wrapper/maven-wrapper.properties
+
+### 编译产物与诊断文件 ###
+*.class
+*.jar
+*.war
+*.ear
+*.hprof
+hs_err_pid*
+replay_pid*
+
+### Spring Boot 生成文件 ###
+HELP.md
+!**/src/main/**/HELP.md
+
+# --------------------------------------------------------------------------
+# 四、Node / Vue / Vite（fronted）
+# --------------------------------------------------------------------------
+node_modules/
+dist/
+dist-ssr/
+.vite/
+.vite-inspect/
+coverage/
+*.local
+.eslintcache
+.webpack-cache/
+
+### 包管理器日志（package-lock.json 必须入库，勿忽略） ###
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+# --------------------------------------------------------------------------
+# 五、Python / OCR（ocr）
+#     注：/ocr 整体忽略规则见「八、项目专用」，此处仅覆盖通用产物
+# --------------------------------------------------------------------------
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+.venv/
+venv/
+env/
+ENV/
+*.egg-info/
+.eggs/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.ipynb_checkpoints/
+
+# --------------------------------------------------------------------------
+# 六、日志与临时文件
+# --------------------------------------------------------------------------
+*.log
+logs/
+tmp/
+temp/
+.cache/
+*.pid
+*.seed
+
+# --------------------------------------------------------------------------
+# 七、环境变量与敏感凭证（模板文件需入库，便于协作）
+# --------------------------------------------------------------------------
+.env
+.env.local
+.env.*.local
+*.pem
+*.p12
+*.jks
+*.keystore
+
+!.env.example
+!**/.env.example
+
+# --------------------------------------------------------------------------
+# 八、项目专用
+# --------------------------------------------------------------------------
+
+# 【OCR 模块】当前整体排除：含 18MB 模型权重与 Python 虚拟环境，不宜入库。
+# 若要按「源码入库、产物排除」的更细粒度方式管理，删除下一行并启用被注释的三行：
 /ocr
+# !/ocr/
+# /ocr/.venv/
+# /ocr/models/
+
+# 【助手工作区】WorkBuddy 的会话记忆与本地状态，不入库
+.workbuddy/
+
+# 【数据导出】本地排障用的数据库备份，不入库（仅匹配仓库根目录的 data/）
+*.sql.bak
+*.dump
+/data/

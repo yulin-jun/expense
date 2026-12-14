@@ -1,0 +1,30 @@
+{
+  "name": "expense-front",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "基于规则引擎的企业费用报销审核系统 - 前端",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "gen:dict": "node scripts/gen-dict.mjs"
+  },
+  "dependencies": {
+    "@element-plus/icons-vue": "^2.3.1",
+    "axios": "^1.7.9",
+    "element-plus": "^2.9.0",
+    "pinia": "^2.3.1",
+    "pinia-plugin-persistedstate": "^3.2.3",
+    "vue": "^3.5.13",
+    "vue-router": "^4.5.0"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-vue": "^5.2.1",
+    "sass": "^1.83.0",
+    "vite": "^6.0.7"
+  },
+  "engines": {
+    "node": ">=20.19.0"
+  }
+}
