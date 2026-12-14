@@ -27,12 +27,8 @@
       </el-scrollbar>
 
       <div v-show="!collapsed" class="sidebar-footer">
-        <span class="dot" :class="dictStore.source" />
-        {{
-          dictStore.source === 'remote'
-            ? `字典已同步 · ${dictCount} 项`
-            : '字典使用本地兜底值'
-        }}
+        <span class="dot" :class="dictStore.status" />
+        {{ dictFooterText }}
       </div>
     </aside>
 
@@ -84,6 +80,29 @@
 
       <el-scrollbar class="content-scroll">
         <main class="content">
+          <el-alert
+            v-if="dictStore.failed"
+            class="dict-alert"
+            type="error"
+            :closable="false"
+            show-icon
+            title="数据字典加载失败"
+          >
+            <div class="dict-alert-body">
+              <span>
+                {{ dictStore.error || '无法从后端获取字典' }}，状态与类型等标签将显示为原始编码。
+              </span>
+              <el-button
+                link
+                type="primary"
+                :loading="dictStore.loading"
+                @click="reloadDict"
+              >
+                重新加载
+              </el-button>
+            </div>
+          </el-alert>
+
           <router-view v-slot="{ Component, route }">
             <transition name="fade-slide" mode="out-in">
               <component :is="Component" :key="route.fullPath" />
@@ -143,9 +162,22 @@ const breadcrumbs = computed(() => {
   return list
 })
 
-const dictCount = computed(() =>
-  Object.values(dictStore.dicts).reduce((acc, items) => acc + (items?.length || 0), 0)
-)
+/** 底部字典同步状态：文案随 status 变化，避免「已同步」与实际失败不一致 */
+const dictFooterText = computed(() => {
+  if (dictStore.status === 'ready') return `字典已同步 · ${dictStore.count} 项`
+  if (dictStore.status === 'loading') return '字典同步中…'
+  if (dictStore.status === 'error') return '字典同步失败'
+  return '字典未加载'
+})
+
+async function reloadDict() {
+  await dictStore.load(true)
+  if (dictStore.ready) {
+    ElMessage.success(`字典已同步 · ${dictStore.count} 项`)
+  } else {
+    ElMessage.error(dictStore.error || '字典加载失败')
+  }
+}
 
 async function handleCommand(command) {
   if (command === 'logout') {
@@ -166,18 +198,13 @@ async function handleCommand(command) {
   }
 
   if (command === 'refreshDict') {
-    await dictStore.load(true)
-    if (dictStore.source === 'remote') {
-      ElMessage.success('字典已与后端同步')
-    } else {
-      ElMessage.warning('字典接口不可用，继续使用本地兜底值')
-    }
+    await reloadDict()
   }
 }
 
 onMounted(() => {
-  // 布局挂载即代表登录态有效，此时拉取字典；失败会静默降级
-  dictStore.load()
+  // 路由守卫已在进入页面前拉取过，这里只是兜底：未就绪时才真正发请求
+  dictStore.ensure()
 })
 </script>
 
@@ -291,11 +318,20 @@ onMounted(() => {
   width: 6px;
   height: 6px;
   border-radius: 50%;
+  background: var(--app-info);
+}
+
+/* 未加载为灰、同步中为黄、成功为绿、失败为红 */
+.dot.ready {
+  background: var(--app-success);
+}
+
+.dot.loading {
   background: var(--app-warning);
 }
 
-.dot.remote {
-  background: var(--app-success);
+.dot.error {
+  background: var(--app-danger);
 }
 
 /* ---------------- 主区域 ---------------- */
@@ -366,5 +402,17 @@ onMounted(() => {
 
 .content {
   padding: 20px 24px 32px;
+}
+
+/* 字典加载失败提示：置于内容区顶部，避免依赖局部页面的容错 */
+.dict-alert {
+  margin-bottom: 12px;
+}
+
+.dict-alert-body {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
 }
 </style>

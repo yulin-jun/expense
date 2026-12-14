@@ -8,8 +8,7 @@
     "dev": "vite",
     "build": "vite build",
     "build:dist": "vite build --outDir dist --emptyOutDir",
-    "preview": "vite preview",
-    "gen:dict": "node scripts/gen-dict.mjs"
+    "preview": "vite preview"
   },
   "dependencies": {
     "@element-plus/icons-vue": "^2.3.1",

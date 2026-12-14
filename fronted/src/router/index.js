@@ -1,6 +1,7 @@
 import { createRouter, createWebHistory } from 'vue-router'
 
 import BasicLayout from '@/layouts/BasicLayout.vue'
+import { useDictStore } from '@/stores/dict'
 import { isLoggedIn } from '@/utils/auth'
 
 const APP_TITLE = import.meta.env.VITE_APP_TITLE || '费用报销审核系统'
@@ -133,20 +134,32 @@ const router = createRouter({
   scrollBehavior: () => ({ top: 0 })
 })
 
-router.beforeEach((to) => {
+router.beforeEach(async (to) => {
+  const dictStore = useDictStore()
   const logged = isLoggedIn()
 
-  if (!to.meta.public && !logged) {
-    return {
-      path: '/login',
-      query: to.fullPath === '/' ? {} : { redirect: to.fullPath }
+  // 未登录（含令牌失效被重定向）：先清空字典，避免换账号后复用上一会话数据
+  if (!logged) {
+    dictStore.reset()
+
+    if (!to.meta.public) {
+      return {
+        path: '/login',
+        query: to.fullPath === '/' ? {} : { redirect: to.fullPath }
+      }
     }
+
+    return true
   }
 
   // 已登录访问登录/注册页，直接回到工作台
-  if (logged && (to.path === '/login' || to.path === '/register')) {
+  if (to.path === '/login' || to.path === '/register') {
     return { path: '/dashboard' }
   }
+
+  // 进入受保护页面前确保字典就绪，保证首屏渲染即可拿到中文标签。
+  // load() 不会 reject：接口失败时 status 置 error 并保留旧数据，由布局层提示与重试。
+  if (!dictStore.ready) await dictStore.load()
 
   return true
 })

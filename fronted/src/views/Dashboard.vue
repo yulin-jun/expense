@@ -29,9 +29,7 @@
         <div class="side-item">
           <span class="side-label">字典同步</span>
           <span class="side-value">
-            <el-tag :type="dictStore.source === 'remote' ? 'success' : 'warning'" size="small" effect="light">
-              {{ dictStore.source === 'remote' ? '已同步' : '本地兜底' }}
-            </el-tag>
+            <el-tag :type="dictState.type" size="small" effect="light">{{ dictState.text }}</el-tag>
           </span>
         </div>
       </div>
@@ -250,8 +248,16 @@ const auditTagType = (code) => {
   return 'info'
 }
 
+/** 字典同步状态标签：ready/loading/error 三态，避免把失败显示成可用 */
+const dictState = computed(() => {
+  if (dictStore.status === 'ready') return { type: 'success', text: `已同步 ${dictStore.count} 项` }
+  if (dictStore.status === 'error') return { type: 'danger', text: '同步失败' }
+  return { type: 'warning', text: '同步中' }
+})
+
 onMounted(() => {
-  dictStore.load()
+  // 守卫通常已拉取；此处仅兜底，未就绪时才真正发请求
+  dictStore.ensure()
 })
 </script>
 
