@@ -19,17 +19,19 @@ export default defineConfig(({ mode }) => {
       port: 5318,
       open: true,
       proxy: {
-        // 后端未配置 context-path，统一以 /api 作为前端代理前缀，转发时剔除
+        // 后端接口统一以 /api 为前缀，转发时保持不变（不做 rewrite）
         '/api': {
           target: env.VITE_PROXY_TARGET || 'http://localhost:8080',
-          changeOrigin: true,
-          rewrite: (path) => path.replace(/^\/api/, '')
+          changeOrigin: true
         }
       }
     },
 
     build: {
-      outDir: 'dist',
+      // 直接输出到后端静态资源目录：后端启动后，server.port 所在端口即为页面入口
+      outDir: '../backend/src/main/resources/static',
+      // outDir 在工程根目录之外，Vite 默认不会清空，必须显式开启
+      emptyOutDir: true,
       chunkSizeWarningLimit: 1500,
       rollupOptions: {
         output: {

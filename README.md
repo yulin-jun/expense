@@ -1,0 +1,304 @@
+# 基于规则引擎的企业费用报销审核系统
+
+员工填单 → 发票 OCR 识别 → 费用标准校验 → 规则引擎自动机审 → 多级审批流转 → 财务付款，全流程留痕。
+
+仓库包含三个可独立运行的模块：`backend`（Java 服务）、`fronted`（Web 前端）、`ocr`（Python 识别服务）。
+
+---
+
+## 一、系统构成
+
+| 模块 | 技术栈 | 端口 | 当前状态 |
+| --- | --- | --- | --- |
+| `backend` | Spring Boot 4.1.0、MyBatis 4.1.0、MySQL 8、JDK 21 | **可配置**，默认 8080 | 已实现用户认证与字典，登录链路已联调通过；同时托管前端页面（单端口访问）；业务模块待开发 |
+| `fronted` | Vue 3.5、Vite 6、Pinia、Vue Router 4、Element Plus（**全 JavaScript，无 TS**） | 构建产物由后端托管；开发态 5318 | 登录/注册/字典已对接；业务页交互骨架就绪 |
+| `ocr` | PaddleOCR 2.7.3、FastAPI、Python 3.12（CPU） | 8001 | 独立 HTTP 服务可运行，尚未纳入版本管理 |
+
+调用链：
+
+```
+【单端口模式 · 默认】后端启动后浏览器直接访问 http://localhost:<server.port>
+浏览器 ──▶ Spring Boot (server.port) ──/api/**──▶ 控制器 ──▶ MySQL (3306)
+              └─ 托管 classpath:/static/ 下的前端产物，非接口路径回退 index.html
+
+【开发模式】保留热更新
+浏览器 ──▶ Vite Dev Server (5318) ──/api（原样转发）──▶ Spring Boot (server.port) ──▶ MySQL
+
+Spring Boot ──(规划，待 InvoiceController 实现)──▶ OCR Service (8001)
+```
+
+> 路径约定：**后端所有接口统一以 `/api` 为前缀**。这样页面路由（`/claim/12`、`/approval/todo`）与接口路径（`/api/claim/12`、`/api/approval/todo/page`）互不冲突，同一端口下可共存。
+
+数据模型见 `backend/sql/expense.sql`：**19 张表 / 8 组**（组织权限、项目、报销单据、费用标准、发票识别、规则引擎、审批流程、日志）。
+
+---
+
+## 二、目录结构
+
+```
+expense/
+├── .gitignore                 全仓库统一的忽略规则（子目录不再单独维护）
+├── .run/                      IDEA 共享运行配置（Backend / Frontend Dev / Expense Dev）
+├── backend/                   Spring Boot 服务
+│   ├── sql/expense.sql        建库建表脚本（含字典与基础数据）
+│   └── src/main/
+│       ├── java/com/backend/
+│       │   ├── controller/    UserController、DictController（均挂 /api 前缀）
+│       │   ├── service/ mapper/   用户服务与 Mapper
+│       │   ├── entity/        19 张表对应的实体 + Result 统一响应
+│       │   ├── dict/          7 个模块字典类 → 30 个字典 / 121 项（不落库）
+│       │   ├── config/        WebConfig（拦截器）、SpaResourceConfig（页面托管与路由回退）
+│       │   ├── interceptors/  LoginInterceptor（JWT 校验，仅拦 /api/**）
+│       │   └── utils/         JwtUtil、MD5Util、ThreadLocalUtil
+│       └── resources/
+│           ├── application.yml  端口、数据源、MyBatis 配置
+│           └── static/          前端构建产物（npm run build 输出，已被 gitignore）
+├── fronted/                   Vue 3 前端
+│   ├── src/api/               请求层（request.js + 按资源拆分，基址 /api）
+│   ├── src/stores/            user、dict
+│   ├── src/views/             Login、Register、Dashboard、claim/*、approval/*、Placeholder
+│   ├── src/constants/dict.js  字典兜底常量（npm run gen:dict 自动生成）
+│   ├── .env.development       开发态基址与代理目标
+│   ├── .env.production        构建态基址（同源 /api）
+│   └── scripts/gen-dict.mjs   从后端 Java 枚举生成前端常量
+└── ocr/                       PaddleOCR 识别服务（当前被 .gitignore 排除）
+    ├── ocr_engine.py          识别引擎封装
+    ├── ocr_server.py          FastAPI 服务（/health、/ocr、/ocr/path）
+    └── requirements.txt       版本锁定（paddleocr 2.7.3 / numpy<2，勿随意升级）
+```
+
+---
+
+## 三、环境要求
+
+| 依赖 | 版本 | 说明 |
+| --- | --- | --- |
+| JDK | 21 | `backend/pom.xml` 中 `<java.version>21</java.version>` |
+| Maven | 3.10+ | 仓库自带 `mvnw`（Maven Wrapper 3.3.4，`only-script` 模式，首次运行自动下载） |
+| MySQL | 8.0+ | 字符集 `utf8mb4` |
+| Node.js | ≥ 20.19（实测 22.23.4） | 前端与构建 |
+| Python | 3.12 | 仅 OCR 服务需要 |
+| IDEA | Ultimate 2023.3（可选） | 已配置 `.run/` 复合启动方案 |
+
+---
+
+## 四、快速开始
+
+### 1. 初始化数据库
+
+```bash
+mysql -u root -p < backend/sql/expense.sql
+```
+
+脚本会创建 `expense` 库、19 张表及字典基础数据。重复执行前需先 `DROP DATABASE expense;`。
+
+### 2. 确认数据源与端口
+
+`backend/src/main/resources/application.yml` 已按下列结构配置，本机密码一致时无需改动：
+
+```yaml
+server:
+  port: ${SERVER_PORT:8080}      # 改这里即可切换端口；环境变量 SERVER_PORT 优先级更高
+
+spring:
+  application:
+    name: backend
+  datasource:                          # ← 必须与 application 同级，不能缩进在其下
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    url: jdbc:mysql://localhost:3306/expense?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true
+    username: root
+    password: 你的密码
+
+mybatis:
+  configuration:
+    map-underscore-to-camel-case: true
+```
+
+**端口即页面入口**：把 `port` 改为 `3000`，浏览器访问 `http://localhost:3000` 就是完整页面，无需再单独访问前端端口。
+端口优先级：环境变量 `SERVER_PORT` > `application.yml` > 默认值 8080。
+
+> ⚠️ 改端口后，开发态（Vite）需要同步修改 `fronted/.env.development` 的 `VITE_PROXY_TARGET`，否则代理仍指向旧端口。
+
+> **版本强约束**：`pom.xml` 中 `mybatis-spring-boot-starter` 必须使用 **4.x**（当前 4.1.0）。
+> 3.0.x 的自动配置声明 `@AutoConfiguration(after = DataSourceAutoConfiguration.class)`，
+> 该 Boot 3 包名在 Boot 4 中已迁至 `org.springframework.boot.jdbc.autoconfigure`，
+> 排序约束会静默失效，导致 MyBatis 先于数据源初始化、`Mapper` 无法注入，启动即报
+> `required a bean of type 'com.mapper.UserMapper' that could not be found`。
+> `url` 中的 `allowPublicKeyRetrieval=true` 为 MySQL 8 `caching_sha2_password` 认证所需。
+
+### 3. 启动
+
+**方式 A · 单端口（只看成品页面，最省事）**
+
+```bash
+cd fronted && npm install && npm run build   # 首次或前端代码变更后执行一次
+cd backend && ./mvnw spring-boot:run         # 只启动后端即可
+```
+
+浏览器访问 `http://localhost:<server.port>`，页面与接口同端口，与生产形态一致。
+**前端代码改动后必须重新 `npm run build`**，否则看到的仍是旧产物。
+
+**方式 B · IDEA 一键启动（开发推荐）**
+
+右上角运行配置选择 `Expense Dev` → Run。复合配置会同时拉起 Spring Boot 与 Vite，前端保留热更新。
+首次使用需先在 `Settings → Languages & Frameworks → Node.js` 指定 Node 解释器。
+
+**方式 C · 命令行双终端**
+
+```bash
+# 终端 1
+cd backend && ./mvnw spring-boot:run
+
+# 终端 2
+cd fronted && npm install && npm run dev
+```
+
+**方式 D · 一条命令**（需联网拉取 concurrently）
+
+```bash
+npx concurrently -n backend,frontend -c blue,green \
+  "cd backend && ./mvnw spring-boot:run" \
+  "npm --prefix fronted run dev"
+```
+
+### 4. 访问
+
+| 入口 | 适用场景 | 说明 |
+| --- | --- | --- |
+| `http://localhost:<server.port>` | 验收、演示、部署 | 后端托管前端产物，单端口，接口同源走 `/api` |
+| `http://localhost:5318` | 日常开发 | Vite 热更新，`/api` 原样转发到后端（不改写前缀） |
+
+两种入口可同时使用：后端 3000 + Vite 5318，改代码看 5318，验收看 3000。
+登录用种子账号 `admin / 123456`，或自行注册。
+
+### 5. 可选：启动 OCR 服务
+
+```bash
+cd ocr
+.venv\Scripts\python.exe -m pip install -r requirements.txt -i https://pypi.tuna.tsinghua.edu.cn/simple
+.venv\Scripts\python.exe -m uvicorn ocr_server:app --host 127.0.0.1 --port 8001
+```
+
+探活：`curl http://127.0.0.1:8001/health`。注意 `requirements.txt` 中的版本组合不可随意升级（paddlepaddle 3.x 在 Windows CPU 上需关闭 oneDNN，单张耗时从约 1 秒劣化到 25-35 秒）。
+
+---
+
+## 五、开发约定
+
+### 后端
+
+- 统一响应体 `Result<T>`：`{ code, message, data }`，`code=0` 成功、`code=1` 业务失败（HTTP 仍为 200）。
+- **接口路径一律以 `/api` 开头**（`@RequestMapping("/api/user")`）。新增 Controller 若漏掉该前缀，既会与前端页面路由冲突，也不会被登录拦截器保护。
+- 鉴权由 `LoginInterceptor` 完成，**只拦截 `/api/**`**，白名单 `/api/user/login`、`/api/user/register`；`Authorization` 头**直接放 JWT 原文，不带 `Bearer ` 前缀**。
+- 页面托管由 `SpaResourceConfig` 负责：`classpath:/static/` 下的真实文件直接返回；非 `/api` 且无扩展名的路径回退 `index.html`（Vue Router history 模式）；未实现的 `/api/**` 保持 404，不会被回退成 HTML。
+- 密码为 MD5 摘要（`MD5Util`），字段预留 64 位以便后续换 BCrypt。
+- 字典不落库，全部由 `com.backend.dict` 下的枚举导出，`GET /api/dict/all` 一次下发。
+- 金额一律 `decimal`，禁止 `float/double`；外键为逻辑外键，由应用层维护。
+
+### 前端
+
+- **接口层三条约定的由来**（`src/api/request.js` 已统一处理，页面无感知）：
+  1. 表单类提交必须用 `application/x-www-form-urlencoded` —— 后端 `UserController.register(String, String)` 未加 `@RequestBody`，按 `@RequestParam` 绑定，传 JSON 必然失败；
+  2. 响应拦截器直接返回 `Result.data`，业务失败抛 `Error(message)`，401 清凭证并整页跳登录；
+  3. `showError()` 把 404 统一转成「该功能接口尚未在后端实现」，避免误导为系统故障。
+- 侧边菜单由路由表派生：新增页面只需在 `src/router/index.js` 注册路由并补 `meta.title` / `meta.icon`。
+- 字典采用「本地兜底常量 + 接口覆盖」两级数据源。**后端枚举变更后执行 `npm run gen:dict`** 重新生成 `src/constants/dict.js`。
+
+### 仓库
+
+- `.gitignore` 只有根目录一份，按技术栈分八节；子目录不再维护独立规则。
+- 分支：`master`（主分支）、`master_dev`（开发分支，当前领先一个提交）。
+
+---
+
+## 六、接口对接状态
+
+| 模块 | 接口 | 状态 |
+| --- | --- | --- |
+| 用户认证 | `/api/user/login`、`/api/user/register` | ✅ 已实现并对接 |
+| 数据字典 | `/api/dict/all`、`/api/dict/{name}` | ✅ 已实现并对接 |
+| 报销单 | `/api/claim/**` | ⏳ 前端契约就绪（`src/api/claim.js`） |
+| 审批中心 | `/api/approval/**` | ⏳ 前端契约就绪 |
+| 发票与 OCR | `/api/invoice/**` | ⏳ 前端契约就绪 |
+| 项目 / 费用标准 / 规则 | `/api/project`、`/api/standard`、`/api/rule` | ⏳ 前端契约就绪 |
+
+已实测通过的链路（端口取 3000 验证可配置性，库 `expense` 含 19 张表）：
+
+- `POST /api/user/login`（form-urlencoded，`admin/123456`）→ 200 返回 JWT
+- 密码错误 → `{"code":1,"message":"密码错误"}`
+- 无 `Authorization` 头访问 `/api/dict/all` → HTTP 401
+- 携带令牌（**不加 `Bearer ` 前缀**）→ 返回 30 个字典、121 项
+- 页面路由 `/`、`/login`、`/claim/12`、`/approval/todo` 等 13 条均返回 `200 text/html`（由 index.html 回退）
+- 静态资源 `/assets/*.js` 返回 200，缺失文件返回 404
+- 未实现接口 `/api/claim/page` 携带令牌 → `404 application/json`（未回退成 HTML）
+
+未实现模块的前端处理：路由、菜单、筛选条、表格、分页骨架均已就绪，接口返回 404 时降级为空态说明而非弹错误框；发票池、项目费用、费用标准、规则引擎由 `views/Placeholder.vue` 承载并列出规划接口与数据表。接口实现后替换组件即可，路由与菜单无需改动。
+
+---
+
+## 七、构建与部署
+
+### 前端
+
+```bash
+cd fronted
+npm run build        # 输出到 backend/src/main/resources/static（后端直接托管，单端口）
+npm run build:dist   # 输出到 fronted/dist（需要独立 Nginx 静态目录时才用）
+```
+
+### 后端
+
+```bash
+cd backend && ./mvnw clean package -DskipTests
+java -jar target/backend-0.0.1-SNAPSHOT.jar
+```
+
+`package` 会把 `src/main/resources/static` 打进 jar，**单个 jar 即包含前端页面**，放到服务器上 `java -jar` 直接可用。
+
+### Nginx（可选）
+
+若不使用后端托管静态资源，改由 Nginx 托管 `dist/`，history 路由两条配置缺一不可：
+
+```nginx
+location / {
+    root /usr/share/nginx/html;
+    try_files $uri $uri/ /index.html;
+}
+
+location /api/ {
+    proxy_pass http://127.0.0.1:8080;   # 末尾不加斜杠，保留 /api 前缀（后端接口本身带 /api）
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+}
+```
+
+### OCR
+
+以独立进程常驻（建议注册为系统服务，避免每次调用重复加载模型）：
+
+```bash
+.venv\Scripts\python.exe -m uvicorn ocr_server:app --host 127.0.0.1 --port 8001
+```
+
+### 端口一览
+
+| 服务 | 端口 |
+| --- | --- |
+| 后端 Spring Boot（**同时是页面入口**） | 可配置，默认 8080 |
+| 前端 Dev Server（仅开发态） | 5318 |
+| Nginx（可选部署方式） | 80 |
+| OCR FastAPI | 8001 |
+| MySQL | 3306 |
+
+---
+
+## 八、已知问题与待办
+
+| 级别 | 问题 | 说明 |
+| --- | --- | --- |
+| 🟠 高 | 后端仅有 `UserController`、`DictController` | 报销单是业务主干，建议优先实现 `ClaimController` |
+| 🟠 高 | 缺少全局异常处理 | 未捕获异常直接 500 抛栈，前端拿不到可读文案 |
+| 🟡 中 | OCR 模块被 `.gitignore` 整体排除 | 含 18 MB 模型权重，如需源码入库，按 `.gitignore` 第八节注释切换为「源码入库、模型排除」 |
+| 🟡 中 | 后端尚未调用 OCR 服务 | 待 `InvoiceController` 与 `ocr_record` 落地后对接 `8001` |
+| 🟡 中 | 单端口模式下前端改动需重新构建 | 后端托管的是 `npm run build` 的产物，不是源码；日常开发请用 5318 热更新 |
+| 🟢 低 | 四个前端模块仍为占位页 | 接口就绪后替换 `Placeholder.vue` |

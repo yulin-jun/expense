@@ -16,7 +16,8 @@ import { clearAuth, getToken, redirectToLogin } from '@/utils/auth'
  */
 
 const request = axios.create({
-  baseURL: import.meta.env.VITE_API_BASE_URL || '/api',
+  // 后端接口统一挂在 /api 前缀下；开发与生产一致，无需改写
+  baseURL: import.meta.env.VITE_API_BASE_URL ?? '/api',
   timeout: 15000
 })
 
