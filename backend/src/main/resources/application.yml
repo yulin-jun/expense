@@ -1,12 +1,41 @@
+server:
+  port: 3000
+
 spring:
   application:
     name: backend
-    datasource:
-      driver-class-name: com.mysql.cj.jdbc.Driver
-      url: jdbc:mysql://localhost:3306/
-      username: root
-      password: 050223ljl
+
+  datasource:
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    url: jdbc:mysql://localhost:3306/expense?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true
+    username: root
+    password: 050223ljl
+    hikari:
+      minimum-idle: 2
+      maximum-pool-size: 10
+      connection-timeout: 30000
+
+  # 前端构建产物放在 classpath:/static/，由后端直接托管（单端口访问）
+  web:
+    resources:
+      cache:
+        cachecontrol:
+          max-age: 0
+          cache-public: false
+  servlet:
+    encoding:
+      charset: UTF-8
+      force: true
 
 mybatis:
   configuration:
     map-underscore-to-camel-case: true
+    # 下划线转驼峰：user_name -> userName
+  type-aliases-package: com.backend.entity
+
+# 日志级别（开发期便于观察 SQL 与参数）
+logging:
+  level:
+    com.backend: debug
+  pattern:
+    console: "%d{HH:mm:ss.SSS} %-5level %logger{20} - %msg%n"

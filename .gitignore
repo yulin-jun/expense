@@ -89,6 +89,8 @@ dist-ssr/
 .vite/
 .vite-inspect/
 coverage/
+# 前端构建产物被直接输出到后端静态目录（单端口托管），属产物不入库
+/backend/src/main/resources/static/
 *.local
 .eslintcache
 .webpack-cache/
