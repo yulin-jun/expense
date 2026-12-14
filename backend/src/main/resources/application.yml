@@ -1,0 +1,12 @@
+spring:
+  application:
+    name: backend
+    datasource:
+      driver-class-name: com.mysql.cj.jdbc.Driver
+      url: jdbc:mysql://localhost:3306/
+      username: root
+      password: 050223ljl
+
+mybatis:
+  configuration:
+    map-underscore-to-camel-case: true
