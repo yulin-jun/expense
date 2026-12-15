@@ -1,0 +1,26 @@
+# OCR 服务依赖（Python 3.12 / Windows CPU 实测环境）
+# 安装：
+#   .venv\Scripts\python.exe -m pip install -r requirements.txt -i https://pypi.tuna.tsinghua.edu.cn/simple
+#
+# 版本锁定说明（请勿随意升级）：
+#   paddlepaddle 3.x 的 PIR 执行器与 Windows CPU 的 oneDNN 不兼容
+#   （ConvertPirAttribute2RuntimeAttribute not support），只能关闭 oneDNN，
+#   实测单张票据 25-35 秒；2.6.2 的 oneDNN 路径正常，同机约 1 秒/张。
+#   numpy 必须 <2，否则 imgaug / scikit-image 在导入阶段即报错。
+
+paddlepaddle==2.6.2
+paddleocr==2.7.3
+
+numpy==1.26.4
+protobuf==3.20.2
+matplotlib==3.8.4
+imgaug==0.4.0
+scikit-image==0.24.0
+opencv-contrib-python==4.10.0.84
+pymupdf==2.2
+setuptools
+
+# HTTP 服务（ocr_server.py 使用）
+fastapi>=0.115
+uvicorn>=0.30
+python-multipart>=0.0.9
