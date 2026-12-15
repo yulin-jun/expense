@@ -1,6 +1,7 @@
 package com.expense.config;
 
 import com.expense.interceptors.LoginInterceptor;
+import com.expense.interceptors.RequestLogInterceptor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.web.servlet.config.annotation.InterceptorRegistry;
@@ -20,13 +21,20 @@ import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
 public class WebConfig implements WebMvcConfigurer {
     @Autowired
     private LoginInterceptor loginInterceptor;
+    @Autowired
+    private RequestLogInterceptor requestLogInterceptor;
 
     @Override
     public void addInterceptors(InterceptorRegistry registry) {
+        // 访问日志先于鉴权，401 请求也能记录耗时
+        registry.addInterceptor(requestLogInterceptor)
+                .addPathPatterns("/api/**")
+                .order(0);
         registry.addInterceptor(loginInterceptor)
                 // 只拦截接口；静态资源与 SPA 路由（均不带 /api 前缀）自动放行
                 .addPathPatterns("/api/**")
-                // 登录、注册无需令牌
-                .excludePathPatterns("/api/user/login", "/api/user/register");
+                // 仅登录接口无需令牌（不开放自助注册）
+                .excludePathPatterns("/api/user/login")
+                .order(1);
     }
 }

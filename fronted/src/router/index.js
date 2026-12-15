@@ -2,6 +2,7 @@ import { createRouter, createWebHistory } from 'vue-router'
 
 import BasicLayout from '@/layouts/BasicLayout.vue'
 import { useDictStore } from '@/stores/dict'
+import { useUserStore } from '@/stores/user'
 import { isLoggedIn } from '@/utils/auth'
 
 const APP_TITLE = import.meta.env.VITE_APP_TITLE || '费用报销审核系统'
@@ -12,6 +13,8 @@ const APP_TITLE = import.meta.env.VITE_APP_TITLE || '费用报销审核系统'
  * meta 约定：
  *   title      页面标题，同时用于 document.title 与菜单名
  *   icon       Element Plus 图标组件名，存在即进入侧边菜单
+ *   group      侧边菜单分组标题（如「权限管理」）
+ *   permission 访问所需权限标识（对应 /api/user/me 的 permissions）；缺省表示登录即可访问
  *   hidden     不在菜单中显示
  *   activeMenu 详情页等隐藏路由高亮的菜单路径
  *   public     无需登录即可访问
@@ -22,12 +25,6 @@ const routes = [
     name: 'Login',
     component: () => import('@/views/Login.vue'),
     meta: { title: '登录', public: true, hidden: true }
-  },
-  {
-    path: '/register',
-    name: 'Register',
-    component: () => import('@/views/Register.vue'),
-    meta: { title: '注册', public: true, hidden: true }
   },
   {
     path: '/',
@@ -117,6 +114,39 @@ const routes = [
           desc: '机审规则与条件表达式配置、风险分值设置，以及规则执行日志追溯。',
           tables: ['rule', 'rule_condition', 'rule_execute_log']
         }
+      },
+      {
+        path: 'system/users',
+        name: 'UserManage',
+        component: () => import('@/views/system/UserManage.vue'),
+        meta: {
+          title: '人员管理',
+          icon: 'UserFilled',
+          group: '权限管理',
+          permission: 'user:view'
+        }
+      },
+      {
+        path: 'system/role-manage',
+        name: 'RoleManage',
+        component: () => import('@/views/system/RoleManage.vue'),
+        meta: {
+          title: '角色管理',
+          icon: 'Key',
+          group: '权限管理',
+          permission: 'user:view'
+        }
+      },
+      {
+        path: 'system/roles',
+        name: 'RolePermission',
+        component: () => import('@/views/system/RolePermission.vue'),
+        meta: {
+          title: '角色权限',
+          icon: 'Lock',
+          group: '权限管理',
+          permission: 'user:view'
+        }
       }
     ]
   },
@@ -136,11 +166,13 @@ const router = createRouter({
 
 router.beforeEach(async (to) => {
   const dictStore = useDictStore()
+  const userStore = useUserStore()
   const logged = isLoggedIn()
 
-  // 未登录（含令牌失效被重定向）：先清空字典，避免换账号后复用上一会话数据
+  // 未登录（含令牌失效被重定向）：先清空字典与用户资料，避免换账号后复用上一会话数据
   if (!logged) {
     dictStore.reset()
+    userStore.logout()
 
     if (!to.meta.public) {
       return {
@@ -152,8 +184,16 @@ router.beforeEach(async (to) => {
     return true
   }
 
-  // 已登录访问登录/注册页，直接回到工作台
-  if (to.path === '/login' || to.path === '/register') {
+  // 已登录访问登录页，直接回到工作台
+  if (to.path === '/login') {
+    return { path: '/dashboard' }
+  }
+
+  // 首次进入受保护页面时加载资料与权限（失败不阻塞，仅权限为空）
+  if (!userStore.profileLoaded) await userStore.loadProfile()
+
+  // 页面权限校验：无权限回工作台
+  if (to.meta.permission && !userStore.hasPermission(to.meta.permission)) {
     return { path: '/dashboard' }
   }
 

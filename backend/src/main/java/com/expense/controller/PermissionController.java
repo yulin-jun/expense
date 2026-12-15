@@ -1,0 +1,29 @@
+package com.expense.controller;
+
+import com.expense.entity.Permission;
+import com.expense.entity.Result;
+import com.expense.mapper.PermissionMapper;
+import com.expense.security.PermissionChecker;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+import java.util.List;
+
+/** 权限清单：角色权限配置页左侧勾选的数据源 */
+@RestController
+@RequestMapping("/api/permission")
+public class PermissionController {
+
+    @Autowired
+    private PermissionMapper permissionMapper;
+    @Autowired
+    private PermissionChecker permissionChecker;
+
+    @GetMapping("/list")
+    public Result<List<Permission>> list() {
+        permissionChecker.require("user:view");
+        return Result.success(permissionMapper.listAll());
+    }
+}

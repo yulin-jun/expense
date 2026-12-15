@@ -10,8 +10,8 @@
 
 | 模块 | 技术栈 | 端口 | 当前状态 |
 | --- | --- | --- | --- |
-| `backend` | Spring Boot 4.1.0、MyBatis 4.1.0、MySQL 8、JDK 21 | **可配置**，默认 8080 | 已实现用户认证与字典，登录链路已联调通过；同时托管前端页面（单端口访问）；业务模块待开发 |
-| `fronted` | Vue 3.5、Vite 6、Pinia、Vue Router 4、Element Plus（**全 JavaScript，无 TS**） | 构建产物由后端托管；开发态 5318 | 登录/注册/字典已对接；业务页交互骨架就绪 |
+| `backend` | Spring Boot 4.1.0、MyBatis 4.1.0、MySQL 8、JDK 21 | **可配置**，当前 3000 | 已实现登录认证、人员管理与角色权限、数据字典；同时托管前端页面（单端口访问）；业务模块待开发 |
+| `fronted` | Vue 3.5、Vite 6、Pinia、Vue Router 4、Element Plus（**全 JavaScript，无 TS**） | 构建产物由后端托管；开发态 5318 | 登录 / 权限管理（人员、角色权限）/ 字典已对接；业务页交互骨架就绪 |
 | `ocr` | PaddleOCR 2.7.3、FastAPI、Python 3.12（CPU） | 8001 | 独立 HTTP 服务可运行，尚未纳入版本管理 |
 
 调用链：
@@ -42,9 +42,10 @@ expense/
 ├── backend/                   Spring Boot 服务
 │   ├── sql/expense.sql        建库建表脚本（含字典与基础数据）
 │   └── src/main/
-│       ├── java/com/backend/
-│       │   ├── controller/    UserController、DictController（均挂 /api 前缀）
-│       │   ├── service/ mapper/   用户服务与 Mapper
+│       ├── java/com/expense/
+│       │   ├── controller/    UserController、RoleController、PermissionController、DictController、DeptController（均挂 /api 前缀）
+│       │   ├── service/ mapper/   用户 / 角色服务与 Mapper
+│       │   ├── security/      PermissionChecker（按权限标识校验，无权限 403）
 │       │   ├── entity/        19 张表对应的实体 + Result 统一响应
 │       │   ├── dict/          7 个模块字典类 → 30 个字典 / 121 项（不落库）
 │       │   ├── config/        WebConfig（拦截器）、SpaResourceConfig（页面托管与路由回退）
@@ -53,10 +54,12 @@ expense/
 │       └── resources/
 │           ├── application.yml  端口、数据源、MyBatis 配置
 │           └── static/          前端构建产物（npm run build 输出，已被 gitignore）
+├── docs/
+│   └── 接口文档.md             前后端联调契约（全局约定 + 各模块接口 + 联调示例）
 ├── fronted/                   Vue 3 前端
 │   ├── src/api/               请求层（request.js + 按资源拆分，基址 /api）
-│   ├── src/stores/            user、dict
-│   ├── src/views/             Login、Register、Dashboard、claim/*、approval/*、Placeholder
+│   ├── src/stores/            user（资料与权限）、dict
+│   ├── src/views/             Login、Dashboard、claim/*、approval/*、system/*（人员管理、角色管理、角色权限）、Placeholder
 │   ├── .env.development       开发态基址与代理目标
 │   └── .env.production        构建态基址（同源 /api）
 └── ocr/                       PaddleOCR 识别服务（当前被 .gitignore 排除）
@@ -168,7 +171,7 @@ npx concurrently -n backend,frontend -c blue,green \
 | `http://localhost:5318` | 日常开发 | Vite 热更新，`/api` 原样转发到后端（不改写前缀） |
 
 两种入口可同时使用：后端 3000 + Vite 5318，改代码看 5318，验收看 3000。
-登录用种子账号 `admin / 123456`，或自行注册。
+登录用种子账号 `admin / 123456`。系统**不开放自助注册**，新账号由管理员在「权限管理 → 人员管理」中创建并分配角色。
 
 ### 5. 可选：启动 OCR 服务
 
@@ -188,19 +191,21 @@ cd ocr
 
 - 统一响应体 `Result<T>`：`{ code, message, data }`，`code=0` 成功、`code=1` 业务失败（HTTP 仍为 200）。
 - **接口路径一律以 `/api` 开头**（`@RequestMapping("/api/user")`）。新增 Controller 若漏掉该前缀，既会与前端页面路由冲突，也不会被登录拦截器保护。
-- 鉴权由 `LoginInterceptor` 完成，**只拦截 `/api/**`**，白名单 `/api/user/login`、`/api/user/register`；`Authorization` 头**直接放 JWT 原文，不带 `Bearer ` 前缀**。
+- 鉴权由 `LoginInterceptor` 完成，**只拦截 `/api/**`**，白名单仅 `/api/user/login`（不开放注册）；`Authorization` 头**直接放 JWT 原文，不带 `Bearer ` 前缀**。
+- 权限控制：`PermissionChecker.require("user:view")` 等校验当前用户启用角色合并后的权限标识，无权限抛 `ForbiddenException` → HTTP 403 + `Result` JSON。人员管理与角色权限查询需 `user:view`、变更需 `user:edit`。
 - 页面托管由 `SpaResourceConfig` 负责：`classpath:/static/` 下的真实文件直接返回；非 `/api` 且无扩展名的路径回退 `index.html`（Vue Router history 模式）；未实现的 `/api/**` 保持 404，不会被回退成 HTML。
 - 密码为 MD5 摘要（`MD5Util`），字段预留 64 位以便后续换 BCrypt。
-- 字典不落库，全部由 `com.backend.dict` 下的枚举导出，`GET /api/dict/all` 一次下发。
+- 字典不落库，全部由 `com.expense.dict` 下的枚举导出，`GET /api/dict/all` 一次下发。
 - 金额一律 `decimal`，禁止 `float/double`；外键为逻辑外键，由应用层维护。
 
 ### 前端
 
 - **接口层三条约定的由来**（`src/api/request.js` 已统一处理，页面无感知）：
-  1. 表单类提交必须用 `application/x-www-form-urlencoded` —— 后端 `UserController.register(String, String)` 未加 `@RequestBody`，按 `@RequestParam` 绑定，传 JSON 必然失败；
-  2. 响应拦截器直接返回 `Result.data`，业务失败抛 `Error(message)`，401 清凭证并整页跳登录；
+  1. 表单类提交必须用 `application/x-www-form-urlencoded` —— 后端 `UserController.login(String, String)` 未加 `@RequestBody`，按 `@RequestParam` 绑定，传 JSON 必然失败；
+  2. 响应拦截器直接返回 `Result.data`，业务失败抛 `Error(message)`，401 清凭证并整页跳登录，403 展示后端无权限说明；
   3. `showError()` 把 404 统一转成「该功能接口尚未在后端实现」，避免误导为系统故障。
-- 侧边菜单由路由表派生：新增页面只需在 `src/router/index.js` 注册路由并补 `meta.title` / `meta.icon`。
+- 侧边菜单由路由表派生并按权限过滤：新增页面只需在 `src/router/index.js` 注册路由并补 `meta.title` / `meta.icon`；需要权限的页面加 `meta.permission`（对应 `/api/user/me` 的 `permissions`），同时可用于 `meta.group` 分组标题。
+- 登录后 `stores/user.js` 调用 `GET /api/user/me` 缓存角色与权限标识；角色/权限被修改后需刷新页面或重新登录生效。
 - 字典只有一个数据来源：`GET /api/dict/all`。前端不保存任何字典副本，`src/stores/dict.js` 在
   路由守卫中登录后拉取一次并常驻内存，**后端枚举变更后无需改动前端**重新构建；刷新字典用界面右上角
   「重新同步字典」，或直接刷新页面。
@@ -216,7 +221,10 @@ cd ocr
 
 | 模块 | 接口 | 状态 |
 | --- | --- | --- |
-| 用户认证 | `/api/user/login`、`/api/user/register` | ✅ 已实现并对接 |
+| 用户认证 | `/api/user/login`、`/api/user/me` | ✅ 已实现并对接 |
+| 人员管理 | `/api/user/page`、`POST /api/user`、`PUT /api/user/{id}`、`PUT /api/user/{id}/status|password|roles`、`DELETE /api/user/{id}` | ✅ 已实现并对接 |
+| 角色管理 | `/api/role/list`、`POST/PUT/DELETE /api/role` | ✅ 已实现并对接（菜单「角色管理」） |
+| 角色权限 | `/api/role/{id}/permissions`、`/api/permission/list`、`/api/dept/options` | ✅ 已实现并对接（菜单「角色权限」仅配置权限） |
 | 数据字典 | `/api/dict/all`、`/api/dict/{name}` | ✅ 已实现并对接 |
 | 报销单 | `/api/claim/**` | ⏳ 前端契约就绪（`src/api/claim.js`） |
 | 审批中心 | `/api/approval/**` | ⏳ 前端契约就绪 |
@@ -225,11 +233,15 @@ cd ocr
 
 已实测通过的链路（端口取 3000 验证可配置性，库 `expense` 含 19 张表）：
 
-- `POST /api/user/login`（form-urlencoded，`admin/123456`）→ 200 返回 JWT
-- 密码错误 → `{"code":1,"message":"密码错误"}`
+- `POST /api/user/login`（form-urlencoded，`admin/123456`）→ 200 返回 JWT；密码错误 → `{"code":1,"message":"密码错误"}`
 - 无 `Authorization` 头访问 `/api/dict/all` → HTTP 401
 - 携带令牌（**不加 `Bearer ` 前缀**）→ 返回 30 个字典、121 项
-- 页面路由 `/`、`/login`、`/claim/12`、`/approval/todo` 等 13 条均返回 `200 text/html`（由 index.html 回退）
+- `GET /api/user/me` → ADMIN 角色、16 项权限
+- `GET /api/user/page`（admin）→ 5 条人员含部门与角色；普通员工（zhangsan）调用 → HTTP 403
+- 新建人员（含角色）→ 新账号可登录；禁用后登录返回「账号已禁用」；重置密码后新密码可登录；角色/删除等均实测通过（测试数据已清理）
+- `PUT /api/role/4/permissions` 增删权限即时落库并可还原
+- 原 `POST /api/user/register` 已移除（访问返回 405）
+- 页面路由 `/`、`/login`、`/claim/12`、`/approval/todo`、`/system/users`、`/system/roles` 等均返回 `200 text/html`（由 index.html 回退）
 - 静态资源 `/assets/*.js` 返回 200，缺失文件返回 404
 - 未实现接口 `/api/claim/page` 携带令牌 → `404 application/json`（未回退成 HTML）
 
