@@ -1,16 +1,121 @@
 package com.expense.mapper;
 
+import com.expense.dto.MeVo;
+import com.expense.dto.UserQuery;
+import com.expense.dto.UserRoleView;
+import com.expense.dto.UserVo;
 import com.expense.entity.User;
-import org.apache.ibatis.annotations.Insert;
-import org.apache.ibatis.annotations.Mapper;
-import org.apache.ibatis.annotations.Select;
+import org.apache.ibatis.annotations.*;
+
+import java.util.List;
 
 @Mapper
 public interface UserMapper {
 
-    @Select("select * from user where username=#{username}")
+    /** 登录用：排除已逻辑删除的账号 */
+    @Select("select * from `user` where username=#{username} and data_delete_flag=0 limit 1")
     User findByUserName(String username);
 
-    @Insert("insert into user(username,password,create_time,update_time) values(#{username},#{password},now(),now())")
-    void register(String username, String password);
+    /** 唯一性校验：已删除的账号同样占用用户名，需一并判重 */
+    @Select("select id from `user` where username=#{username} limit 1")
+    Integer findIdByUserName(String username);
+
+    @Select("select * from `user` where id=#{id} and data_delete_flag=0")
+    User findById(Integer id);
+
+    @Update("update `user` set last_login_time=now() where id=#{id}")
+    void updateLastLoginTime(Integer id);
+
+    @Select("<script>" +
+            "select u.id, u.username, u.real_name, u.employee_no, u.dept_id, d.dept_name," +
+            " u.position, u.job_level, u.phone, u.email, u.gender, u.status, u.remark," +
+            " u.last_login_time, u.create_time" +
+            " from `user` u left join department d on d.id = u.dept_id and d.data_delete_flag = 0" +
+            " where u.data_delete_flag = 0" +
+            "<if test='q.keyword != null and q.keyword != \"\"'>" +
+            " and (u.username like concat('%', #{q.keyword}, '%')" +
+            " or u.real_name like concat('%', #{q.keyword}, '%')" +
+            " or u.phone like concat('%', #{q.keyword}, '%')" +
+            " or u.employee_no like concat('%', #{q.keyword}, '%'))" +
+            "</if>" +
+            "<if test='q.status != null'> and u.status = #{q.status}</if>" +
+            "<if test='q.roleId != null'>" +
+            " and exists (select 1 from user_role ur where ur.user_id = u.id and ur.role_id = #{q.roleId} and ur.data_delete_flag = 0)" +
+            "</if>" +
+            " order by u.id" +
+            " limit #{offset}, #{pageSize}" +
+            "</script>")
+    List<UserVo> page(@Param("q") UserQuery query, @Param("offset") int offset, @Param("pageSize") int pageSize);
+
+    @Select("<script>" +
+            "select count(*)" +
+            " from `user` u" +
+            " where u.data_delete_flag = 0" +
+            "<if test='q.keyword != null and q.keyword != \"\"'>" +
+            " and (u.username like concat('%', #{q.keyword}, '%')" +
+            " or u.real_name like concat('%', #{q.keyword}, '%')" +
+            " or u.phone like concat('%', #{q.keyword}, '%')" +
+            " or u.employee_no like concat('%', #{q.keyword}, '%'))" +
+            "</if>" +
+            "<if test='q.status != null'> and u.status = #{q.status}</if>" +
+            "<if test='q.roleId != null'>" +
+            " and exists (select 1 from user_role ur where ur.user_id = u.id and ur.role_id = #{q.roleId} and ur.data_delete_flag = 0)" +
+            "</if>" +
+            "</script>")
+    long count(@Param("q") UserQuery query);
+
+    @Insert("insert into `user`(username, password, real_name, employee_no, dept_id, position, job_level," +
+            " phone, email, gender, status, remark, create_time, update_time)" +
+            " values(#{username}, #{password}, #{realName}, #{employeeNo}, #{deptId}, #{position}, #{jobLevel}," +
+            " #{phone}, #{email}, #{gender}, #{status}, #{remark}, now(), now())")
+    @Options(useGeneratedKeys = true, keyProperty = "id")
+    int insert(User user);
+
+    /** 更新基础资料（账号、密码、状态由独立接口维护） */
+    @Update("update `user` set real_name=#{realName}, employee_no=#{employeeNo}, dept_id=#{deptId}," +
+            " position=#{position}, job_level=#{jobLevel}, phone=#{phone}, email=#{email}," +
+            " gender=#{gender}, remark=#{remark}, update_time=now() where id=#{id} and data_delete_flag=0")
+    int updateBasic(User user);
+
+    @Update("update `user` set status=#{status}, update_time=now() where id=#{id} and data_delete_flag=0")
+    int updateStatus(@Param("id") Integer id, @Param("status") Integer status);
+
+    @Update("update `user` set password=#{password}, update_time=now() where id=#{id} and data_delete_flag=0")
+    int updatePassword(@Param("id") Integer id, @Param("password") String password);
+
+    @Update("update `user` set data_delete_flag=1, update_time=now() where id=#{id}")
+    int logicalDelete(Integer id);
+
+    /* ------------------------- user_role 关联 ------------------------- */
+
+    @Select("select role_id from user_role where user_id=#{userId} and data_delete_flag=0")
+    List<Integer> selectRoleIdsByUserId(Integer userId);
+
+    /** 批量回填列表行的角色 */
+    @Select("<script>" +
+            "select ur.user_id, ur.role_id, r.role_name" +
+            " from user_role ur join `role` r on r.id = ur.role_id and r.data_delete_flag = 0" +
+            " where ur.data_delete_flag = 0 and ur.user_id in" +
+            "<foreach collection='userIds' item='id' open='(' separator=',' close=')'>#{id}</foreach>" +
+            " order by ur.user_id, r.sort_no, r.id" +
+            "</script>")
+    List<UserRoleView> selectRoleLinks(@Param("userIds") List<Integer> userIds);
+
+    /** 当前用户启用的角色（用于 /user/me） */
+    @Select("select r.id, r.role_code, r.role_name" +
+            " from user_role ur join `role` r on r.id = ur.role_id and r.data_delete_flag = 0 and r.status = 0" +
+            " where ur.user_id = #{userId} and ur.data_delete_flag = 0" +
+            " order by r.sort_no, r.id")
+    List<MeVo.RoleBrief> selectRolesByUserId(Integer userId);
+
+    @Delete("delete from user_role where user_id=#{userId}")
+    int deleteUserRoles(Integer userId);
+
+    @Insert("<script>" +
+            "insert into user_role(user_id, role_id, create_time, update_time) values" +
+            "<foreach collection='roleIds' item='roleId' separator=','>" +
+            "(#{userId}, #{roleId}, now(), now())" +
+            "</foreach>" +
+            "</script>")
+    int insertUserRoles(@Param("userId") Integer userId, @Param("roleIds") List<Integer> roleIds);
 }

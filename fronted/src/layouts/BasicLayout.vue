@@ -17,12 +17,21 @@
           router
           class="side-menu"
         >
-          <el-menu-item v-for="item in menuItems" :key="item.path" :index="item.path">
-            <el-icon>
-              <component :is="item.icon" />
-            </el-icon>
-            <template #title>{{ item.title }}</template>
-          </el-menu-item>
+          <template v-for="(item, index) in menuItems" :key="item.path">
+            <div
+              v-if="item.group && (index === 0 || menuItems[index - 1].group !== item.group)"
+              v-show="!collapsed"
+              class="menu-group"
+            >
+              {{ item.group }}
+            </div>
+            <el-menu-item :index="item.path">
+              <el-icon>
+                <component :is="item.icon" />
+              </el-icon>
+              <template #title>{{ item.title }}</template>
+            </el-menu-item>
+          </template>
         </el-menu>
       </el-scrollbar>
 
@@ -131,15 +140,17 @@ const dictStore = useDictStore()
 
 const collapsed = ref(false)
 
-/** 由路由表派生侧边菜单，避免菜单与路由两处维护 */
+/** 由路由表派生侧边菜单：按当前用户权限过滤，避免菜单与路由两处维护 */
 const menuItems = computed(() => {
   const layout = router.options.routes.find((item) => item.path === '/')
   return (layout?.children || [])
     .filter((item) => item.meta?.icon && !item.meta?.hidden)
+    .filter((item) => userStore.hasPermission(item.meta?.permission))
     .map((item) => ({
       path: `/${item.path}`,
       title: item.meta.title,
-      icon: item.meta.icon
+      icon: item.meta.icon,
+      group: item.meta.group || ''
     }))
 })
 
@@ -282,6 +293,14 @@ onMounted(() => {
 .side-menu {
   border-right: none;
   padding: 8px;
+}
+
+.menu-group {
+  padding: 12px 12px 6px;
+  font-size: 11px;
+  letter-spacing: 0.6px;
+  color: var(--app-text-muted);
+  white-space: nowrap;
 }
 
 .side-menu :deep(.el-menu-item) {

@@ -24,7 +24,7 @@ const request = axios.create({
 /**
  * 构造 application/x-www-form-urlencoded 请求体
  *
- * 后端 UserController 的方法参数未加 @RequestBody（如 register(String username, String password)），
+ * 后端 UserController 的登录方法参数未加 @RequestBody（login(String username, String password)），
  * Spring MVC 按 @RequestParam 语义从 query 或表单体绑定，传 JSON 会绑定失败。
  *
  * @param {Record<string, unknown>} data

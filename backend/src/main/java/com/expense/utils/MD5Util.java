@@ -1,7 +1,14 @@
 package com.expense.utils;
+
+import org.apache.commons.logging.Log;
+import org.apache.commons.logging.LogFactory;
+
 import java.security.MessageDigest;
 
 public class MD5Util {
+
+	private static final Log log = LogFactory.getLog(MD5Util.class);
+
 	/***
 	 * MD5加码生成32位md5码
 	 */
@@ -10,8 +17,7 @@ public class MD5Util {
 		try {
 			md5 = MessageDigest.getInstance("MD5");
 		} catch (Exception e) {
-			System.out.println(e.toString());
-			e.printStackTrace();
+			log.error("MD5 摘要算法不可用", e);
 			return "";
 		}
 		char[] charArray = inStr.toCharArray();

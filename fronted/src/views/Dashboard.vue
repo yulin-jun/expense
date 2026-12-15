@@ -233,8 +233,9 @@ const flowSteps = computed(() => {
 })
 
 const apiStatus = [
-  { name: '用户认证', path: '/user/login · /user/register', ready: true },
+  { name: '用户认证与人员管理', path: '/user/login · /user/**', ready: true },
   { name: '数据字典', path: '/dict/all', ready: true },
+  { name: '权限与角色', path: '/role/** · /permission/**', ready: true },
   { name: '报销单', path: '/claim/**', ready: false },
   { name: '审批中心', path: '/approval/**', ready: false },
   { name: '发票与 OCR', path: '/invoice/**', ready: false },

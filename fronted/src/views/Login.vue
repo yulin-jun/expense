@@ -83,8 +83,7 @@
         </el-form>
 
         <footer class="form-footer">
-          <span class="text-muted">还没有账号？</span>
-          <router-link to="/register">立即注册</router-link>
+          <span class="text-muted">账号由管理员在「权限管理 · 人员管理」中开通，忘记密码请联系管理员重置</span>
         </footer>
       </div>
     </section>

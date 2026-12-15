@@ -1,60 +1,142 @@
 package com.expense.controller;
 
+import com.expense.dto.MeVo;
+import com.expense.dto.PageResult;
+import com.expense.dto.PasswordRequest;
+import com.expense.dto.RoleAssignRequest;
+import com.expense.dto.StatusRequest;
+import com.expense.dto.UserQuery;
+import com.expense.dto.UserSaveRequest;
+import com.expense.dto.UserVo;
+import com.expense.entity.Result;
 import com.expense.entity.User;
+import com.expense.mapper.UserMapper;
+import com.expense.security.PermissionChecker;
 import com.expense.service.UserService;
 import com.expense.utils.JwtUtil;
 import com.expense.utils.MD5Util;
-import com.expense.entity.Result;
+import com.expense.utils.ThreadLocalUtil;
+import org.apache.commons.logging.Log;
+import org.apache.commons.logging.LogFactory;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.validation.annotation.Validated;
-import org.springframework.web.bind.annotation.PostMapping;
-import org.springframework.web.bind.annotation.RequestMapping;
-import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.bind.annotation.*;
 
 import java.util.HashMap;
 import java.util.Map;
 
+/**
+ * 用户认证与人员管理。
+ * <p>系统不开放自助注册：账号由「权限管理 → 人员管理」的管理员创建与调整。
+ * 管理类接口按权限标识校验（user:view 查询 / user:edit 变更），无权限返回 HTTP 403。</p>
+ */
 @RestController
 @RequestMapping("/api/user")
-@Validated
 public class UserController {
+
+    private static final Log log = LogFactory.getLog(UserController.class);
 
     @Autowired
     private UserService userService;
+    @Autowired
+    private UserMapper userMapper;
+    @Autowired
+    private PermissionChecker permissionChecker;
 
-    // 用户注册
-    @PostMapping("/register")
-    public Result<Void> register(String username, String password) {
-        //查询用户
-        User u = userService.findByUserName(username);
-        if (u == null) {
-            //没有占用
-            //注册
-            userService.register(username, password);
-            return Result.success();
-        } else {
-            //占用
-            return Result.error("用户名已被占用");
-        }
-    }
+    /* ------------------------------ 认证 ------------------------------ */
 
-    // 用户登录
+    /** 用户登录（表单编码提交） */
     @PostMapping("/login")
     public Result<String> login(String username, String password) {
-        //根据用户名查询用户
-        User loginuser = userService.findByUserName(username);
-        //判断用户是否存在
-        if (loginuser == null) {
+        if (username == null || password == null) {
+            log.warn("登录失败：缺少账号或密码");
+            return Result.error("请输入账号和密码");
+        }
+        String name = username.trim();
+        User loginUser = userService.findByUserName(name);
+        if (loginUser == null) {
+            log.warn("登录失败：用户不存在，username=" + name);
             return Result.error("用户名错误");
         }
-        //判断密码是否正确
-        if (MD5Util.getMD5String(password).equals(loginuser.getPassword())) {
-            Map<String, Object> claims = new HashMap<>();
-            claims.put("id", loginuser.getId());
-            claims.put("username", loginuser.getUsername());
-            String token = JwtUtil.genToken(claims);
-            return Result.success(token);
+        if (!MD5Util.getMD5String(password).equals(loginUser.getPassword())) {
+            log.warn("登录失败：密码错误，username=" + name);
+            return Result.error("密码错误");
         }
-        return Result.error("密码错误");
+        if (loginUser.getStatus() != null && loginUser.getStatus() == 1) {
+            log.warn("登录失败：账号已禁用，username=" + name);
+            return Result.error("账号已禁用，请联系管理员");
+        }
+
+        userMapper.updateLastLoginTime(loginUser.getId());
+
+        Map<String, Object> claims = new HashMap<>();
+        claims.put("id", loginUser.getId());
+        claims.put("username", loginUser.getUsername());
+        log.info("登录成功：username=" + name + "，userId=" + loginUser.getId());
+        return Result.success(JwtUtil.genToken(claims));
+    }
+
+    /** 当前登录人资料、角色与权限集合（前端菜单与按钮权限依据） */
+    @GetMapping("/me")
+    public Result<MeVo> me() {
+        return Result.success(userService.profile(ThreadLocalUtil.getCurrentUserId()));
+    }
+
+    /* ---------------------------- 人员管理 ---------------------------- */
+
+    /** 人员分页 */
+    @GetMapping("/page")
+    public Result<PageResult<UserVo>> page(UserQuery query) {
+        permissionChecker.require("user:view");
+        return Result.success(userService.page(query));
+    }
+
+    /** 新建人员 */
+    @PostMapping
+    public Result<Map<String, Object>> create(@RequestBody UserSaveRequest req) {
+        permissionChecker.require("user:edit");
+        User user = userService.create(req);
+        Map<String, Object> data = new HashMap<>();
+        data.put("id", user.getId());
+        return Result.success(data);
+    }
+
+    /** 修改基础资料（账号、密码、状态、角色不在此接口） */
+    @PutMapping("/{id}")
+    public Result<Void> update(@PathVariable Integer id, @RequestBody UserSaveRequest req) {
+        permissionChecker.require("user:edit");
+        userService.update(id, req);
+        return Result.success();
+    }
+
+    /** 启用 / 禁用 */
+    @PutMapping("/{id}/status")
+    public Result<Void> updateStatus(@PathVariable Integer id, @RequestBody StatusRequest req) {
+        permissionChecker.require("user:edit");
+        userService.updateStatus(id, req.getStatus());
+        return Result.success();
+    }
+
+    /** 重置密码 */
+    @PutMapping("/{id}/password")
+    public Result<Void> resetPassword(@PathVariable Integer id, @RequestBody PasswordRequest req) {
+        permissionChecker.require("user:edit");
+        userService.resetPassword(id, req.getPassword());
+        return Result.success();
+    }
+
+    /** 逻辑删除人员 */
+    @DeleteMapping("/{id}")
+    public Result<Void> delete(@PathVariable Integer id) {
+        permissionChecker.require("user:edit");
+        userService.delete(id);
+        return Result.success();
+    }
+
+    /** 分配角色（全量覆盖） */
+    @PutMapping("/{id}/roles")
+    public Result<Void> assignRoles(@PathVariable Integer id, @RequestBody RoleAssignRequest req) {
+        permissionChecker.require("user:edit");
+        userService.assignRoles(id, req.getRoleIds());
+        return Result.success();
     }
 }
