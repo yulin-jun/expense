@@ -2,6 +2,7 @@ package com.expense.service;
 
 import com.expense.dto.MeVo;
 import com.expense.dto.PageResult;
+import com.expense.dto.UserOption;
 import com.expense.dto.UserQuery;
 import com.expense.dto.UserSaveRequest;
 import com.expense.dto.UserVo;
@@ -18,6 +19,9 @@ public interface UserService {
 
     /** 人员分页（带角色回填） */
     PageResult<UserVo> page(UserQuery query);
+
+    /** 人员下拉（按当前用户数据权限过滤，供部门负责人选择） */
+    List<UserOption> listOptions();
 
     /** 管理员新建人员 */
     User create(UserSaveRequest req);

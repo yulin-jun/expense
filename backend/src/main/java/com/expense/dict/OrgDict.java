@@ -26,13 +26,16 @@ public final class OrgDict {
         private final String label;
     }
 
-    /** 角色数据权限：role.data_scope，决定报销单列表的 where 拼接方式 */
+    /** 角色数据权限：role.data_scope，决定业务数据的可见范围 */
     @Getter
     @AllArgsConstructor
     public enum DataScope implements CodeDict<Integer> {
         ALL(1, "全部数据"),
         DEPT_AND_CHILD(2, "本部门及以下"),
-        SELF(3, "仅本人");
+        SELF(3, "仅本人"),
+        COMPANY(4, "本公司数据"),
+        CUSTOM_COMPANY(5, "指定公司"),
+        CUSTOM_DEPT(6, "指定部门及以下");
 
         private final Integer code;
         private final String label;
@@ -40,6 +43,16 @@ public final class OrgDict {
         /** 是否仅能查看本人数据 */
         public boolean isSelfOnly() {
             return this == SELF;
+        }
+
+        /** 是否需要额外指定公司（data_scope=5） */
+        public boolean needCompany() {
+            return this == CUSTOM_COMPANY;
+        }
+
+        /** 是否需要额外指定部门（data_scope=6） */
+        public boolean needDept() {
+            return this == CUSTOM_DEPT;
         }
     }
 

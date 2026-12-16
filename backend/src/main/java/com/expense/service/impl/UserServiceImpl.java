@@ -2,15 +2,20 @@ package com.expense.service.impl;
 
 import com.expense.dto.MeVo;
 import com.expense.dto.PageResult;
+import com.expense.dto.UserOption;
 import com.expense.dto.UserQuery;
 import com.expense.dto.UserRoleView;
 import com.expense.dto.UserSaveRequest;
 import com.expense.dto.UserVo;
+import com.expense.entity.Department;
 import com.expense.entity.User;
+import com.expense.mapper.CompanyMapper;
 import com.expense.mapper.DepartmentMapper;
 import com.expense.mapper.PermissionMapper;
 import com.expense.mapper.RoleMapper;
 import com.expense.mapper.UserMapper;
+import com.expense.security.DataScopeFilter;
+import com.expense.security.DataScopeService;
 import com.expense.service.UserService;
 import com.expense.utils.MD5Util;
 import com.expense.utils.ThreadLocalUtil;
@@ -24,6 +29,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
@@ -41,6 +47,10 @@ public class UserServiceImpl implements UserService {
     private PermissionMapper permissionMapper;
     @Autowired
     private DepartmentMapper departmentMapper;
+    @Autowired
+    private CompanyMapper companyMapper;
+    @Autowired
+    private DataScopeService dataScopeService;
 
     @Override
     public User findByUserName(String username) {
@@ -60,7 +70,12 @@ public class UserServiceImpl implements UserService {
         vo.setRealName(user.getRealName());
         vo.setDeptId(user.getDeptId());
         if (user.getDeptId() != null && user.getDeptId() > 0) {
-            vo.setDeptName(departmentMapper.findNameById(user.getDeptId()));
+            Department dept = departmentMapper.findById(user.getDeptId());
+            if (dept != null) {
+                vo.setDeptName(dept.getDeptName());
+                vo.setCompanyId(dept.getCompanyId());
+                vo.setCompanyName(companyMapper.findNameById(dept.getCompanyId()));
+            }
         }
         vo.setPosition(user.getPosition());
         vo.setJobLevel(user.getJobLevel());
@@ -71,6 +86,7 @@ public class UserServiceImpl implements UserService {
         vo.setRoles(roles == null ? new ArrayList<>() : roles);
         vo.setPermissions(permissionMapper.selectCodesByUserId(userId));
         vo.setIsAdmin(vo.getRoles().stream().anyMatch(r -> "ADMIN".equalsIgnoreCase(r.getRoleCode())));
+        vo.setDataScopeDesc(dataScopeService.describeCurrent());
         return vo;
     }
 
@@ -84,13 +100,30 @@ public class UserServiceImpl implements UserService {
             q.setKeyword(keyword.isEmpty() ? null : keyword);
         }
 
-        long total = userMapper.count(q);
+        DataScopeFilter filter = dataScopeService.currentFilter();
+        long total = userMapper.count(q, filter);
         List<UserVo> records = new ArrayList<>();
         if (total > 0) {
-            records = userMapper.page(q, (pageNum - 1) * pageSize, pageSize);
+            records = userMapper.page(q, filter, (pageNum - 1) * pageSize, pageSize);
             fillRoles(records);
         }
         return new PageResult<>(total, records);
+    }
+
+    @Override
+    public List<UserOption> listOptions() {
+        List<UserOption> all = userMapper.listOptions();
+        Set<Integer> allowedCompanies = dataScopeService.visibleCompanyIds();
+        if (allowedCompanies == null) {
+            return all;
+        }
+        List<UserOption> result = new ArrayList<>();
+        for (UserOption option : all) {
+            if (option.getCompanyId() != null && allowedCompanies.contains(option.getCompanyId())) {
+                result.add(option);
+            }
+        }
+        return result;
     }
 
     @Override
@@ -117,7 +150,7 @@ public class UserServiceImpl implements UserService {
         user.setPassword(MD5Util.getMD5String(password));
         user.setRealName(requireRealName(req.getRealName()));
         user.setEmployeeNo(blankToNull(req.getEmployeeNo()));
-        user.setDeptId(req.getDeptId() == null ? 0 : req.getDeptId());
+        user.setDeptId(normalizeDeptId(req.getDeptId()));
         user.setPosition(nullToEmpty(req.getPosition()));
         user.setJobLevel(nullToEmpty(req.getJobLevel()));
         user.setPhone(nullToEmpty(req.getPhone()));
@@ -145,7 +178,7 @@ public class UserServiceImpl implements UserService {
 
         existing.setRealName(requireRealName(req.getRealName()));
         existing.setEmployeeNo(blankToNull(req.getEmployeeNo()));
-        existing.setDeptId(req.getDeptId() == null ? 0 : req.getDeptId());
+        existing.setDeptId(normalizeDeptId(req.getDeptId()));
         existing.setPosition(nullToEmpty(req.getPosition()));
         existing.setJobLevel(nullToEmpty(req.getJobLevel()));
         existing.setPhone(nullToEmpty(req.getPhone()));
@@ -243,6 +276,17 @@ public class UserServiceImpl implements UserService {
             throw new IllegalArgumentException("存在无效的角色");
         }
         return ids;
+    }
+
+    /** 部门归属校验：0 表示未分配，其余须为存在的部门 */
+    private Integer normalizeDeptId(Integer deptId) {
+        if (deptId == null || deptId <= 0) {
+            return 0;
+        }
+        if (departmentMapper.findById(deptId) == null) {
+            throw new IllegalArgumentException("所属部门不存在");
+        }
+        return deptId;
     }
 
     private String requireRealName(String realName) {

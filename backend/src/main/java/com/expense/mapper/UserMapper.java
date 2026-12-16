@@ -1,10 +1,12 @@
 package com.expense.mapper;
 
 import com.expense.dto.MeVo;
+import com.expense.dto.UserOption;
 import com.expense.dto.UserQuery;
 import com.expense.dto.UserRoleView;
 import com.expense.dto.UserVo;
 import com.expense.entity.User;
+import com.expense.security.DataScopeFilter;
 import org.apache.ibatis.annotations.*;
 
 import java.util.List;
@@ -26,10 +28,60 @@ public interface UserMapper {
     @Update("update `user` set last_login_time=now() where id=#{id}")
     void updateLastLoginTime(Integer id);
 
+    /** 人员下拉（部门负责人选择）：仅返回必要字段，数据范围由服务层过滤 */
+    @Select("select u.id, u.username, u.real_name, u.dept_id, d.dept_name," +
+            " d.company_id, c.company_name" +
+            " from `user` u" +
+            " left join department d on d.id = u.dept_id and d.data_delete_flag = 0" +
+            " left join company c on c.id = d.company_id and c.data_delete_flag = 0" +
+            " where u.data_delete_flag = 0" +
+            " order by d.company_id, u.dept_id, u.id")
+    List<UserOption> listOptions();
+
     @Select("<script>" +
             "select u.id, u.username, u.real_name, u.employee_no, u.dept_id, d.dept_name," +
+            " d.company_id, c.company_name," +
             " u.position, u.job_level, u.phone, u.email, u.gender, u.status, u.remark," +
             " u.last_login_time, u.create_time" +
+            " from `user` u left join department d on d.id = u.dept_id and d.data_delete_flag = 0" +
+            " left join company c on c.id = d.company_id and c.data_delete_flag = 0" +
+            " where u.data_delete_flag = 0" +
+            "<if test='q.keyword != null and q.keyword != \"\"'>" +
+            " and (u.username like concat('%', #{q.keyword}, '%')" +
+            " or u.real_name like concat('%', #{q.keyword}, '%')" +
+            " or u.phone like concat('%', #{q.keyword}, '%')" +
+            " or u.employee_no like concat('%', #{q.keyword}, '%'))" +
+            "</if>" +
+            "<if test='q.status != null'> and u.status = #{q.status}</if>" +
+            "<if test='q.roleId != null'>" +
+            " and exists (select 1 from user_role ur where ur.user_id = u.id and ur.role_id = #{q.roleId} and ur.data_delete_flag = 0)" +
+            "</if>" +
+            "<if test='q.companyId != null'> and d.company_id = #{q.companyId}</if>" +
+            "<if test='q.deptId != null'>" +
+            " and u.dept_id in (select d2.id from department d2 where d2.data_delete_flag = 0" +
+            " and (d2.id = #{q.deptId}" +
+            " or d2.ancestors like concat('%,', #{q.deptId}, ',%')" +
+            " or d2.ancestors like concat('%,', #{q.deptId})))" +
+            "</if>" +
+            "<if test='f.all == false'>" +
+            " and (1 = 0" +
+            "<if test='f.companyIds != null and f.companyIds.size() > 0'>" +
+            " or d.company_id in <foreach collection='f.companyIds' item='cid' open='(' separator=',' close=')'>#{cid}</foreach>" +
+            "</if>" +
+            "<if test='f.deptIds != null and f.deptIds.size() > 0'>" +
+            " or u.dept_id in <foreach collection='f.deptIds' item='did' open='(' separator=',' close=')'>#{did}</foreach>" +
+            "</if>" +
+            "<if test='f.selfOnly'> or u.id = #{f.userId}</if>" +
+            ")" +
+            "</if>" +
+            " order by u.id" +
+            " limit #{offset}, #{pageSize}" +
+            "</script>")
+    List<UserVo> page(@Param("q") UserQuery query, @Param("f") DataScopeFilter filter,
+                      @Param("offset") int offset, @Param("pageSize") int pageSize);
+
+    @Select("<script>" +
+            "select count(*)" +
             " from `user` u left join department d on d.id = u.dept_id and d.data_delete_flag = 0" +
             " where u.data_delete_flag = 0" +
             "<if test='q.keyword != null and q.keyword != \"\"'>" +
@@ -42,27 +94,26 @@ public interface UserMapper {
             "<if test='q.roleId != null'>" +
             " and exists (select 1 from user_role ur where ur.user_id = u.id and ur.role_id = #{q.roleId} and ur.data_delete_flag = 0)" +
             "</if>" +
-            " order by u.id" +
-            " limit #{offset}, #{pageSize}" +
-            "</script>")
-    List<UserVo> page(@Param("q") UserQuery query, @Param("offset") int offset, @Param("pageSize") int pageSize);
-
-    @Select("<script>" +
-            "select count(*)" +
-            " from `user` u" +
-            " where u.data_delete_flag = 0" +
-            "<if test='q.keyword != null and q.keyword != \"\"'>" +
-            " and (u.username like concat('%', #{q.keyword}, '%')" +
-            " or u.real_name like concat('%', #{q.keyword}, '%')" +
-            " or u.phone like concat('%', #{q.keyword}, '%')" +
-            " or u.employee_no like concat('%', #{q.keyword}, '%'))" +
+            "<if test='q.companyId != null'> and d.company_id = #{q.companyId}</if>" +
+            "<if test='q.deptId != null'>" +
+            " and u.dept_id in (select d2.id from department d2 where d2.data_delete_flag = 0" +
+            " and (d2.id = #{q.deptId}" +
+            " or d2.ancestors like concat('%,', #{q.deptId}, ',%')" +
+            " or d2.ancestors like concat('%,', #{q.deptId})))" +
             "</if>" +
-            "<if test='q.status != null'> and u.status = #{q.status}</if>" +
-            "<if test='q.roleId != null'>" +
-            " and exists (select 1 from user_role ur where ur.user_id = u.id and ur.role_id = #{q.roleId} and ur.data_delete_flag = 0)" +
+            "<if test='f.all == false'>" +
+            " and (1 = 0" +
+            "<if test='f.companyIds != null and f.companyIds.size() > 0'>" +
+            " or d.company_id in <foreach collection='f.companyIds' item='cid' open='(' separator=',' close=')'>#{cid}</foreach>" +
+            "</if>" +
+            "<if test='f.deptIds != null and f.deptIds.size() > 0'>" +
+            " or u.dept_id in <foreach collection='f.deptIds' item='did' open='(' separator=',' close=')'>#{did}</foreach>" +
+            "</if>" +
+            "<if test='f.selfOnly'> or u.id = #{f.userId}</if>" +
+            ")" +
             "</if>" +
             "</script>")
-    long count(@Param("q") UserQuery query);
+    long count(@Param("q") UserQuery query, @Param("f") DataScopeFilter filter);
 
     @Insert("insert into `user`(username, password, real_name, employee_no, dept_id, position, job_level," +
             " phone, email, gender, status, remark, create_time, update_time)" +

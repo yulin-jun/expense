@@ -15,7 +15,7 @@ import request from './request'
  * @param {string} [params.claimNo] 报销单号（模糊）
  * @param {number} [params.status] 单据状态，见字典 ClaimStatus
  * @param {number} [params.claimType] 报销类型，见字典 ClaimType
- * @param {number} [params.projectId] 归属项目
+ * @param {number} [params.companyId] 归属公司
  * @param {string} [params.startDate] 提交起始日 yyyy-MM-dd
  * @param {string} [params.endDate] 提交截止日 yyyy-MM-dd
  * @returns {Promise<{ total: number, records: Array<object> }>}

@@ -16,6 +16,8 @@ public class UserVo {
     private String employeeNo;
     private Integer deptId;
     private String deptName;
+    private Integer companyId;
+    private String companyName;
     private String position;
     private String jobLevel;
     private String phone;

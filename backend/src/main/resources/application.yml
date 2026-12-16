@@ -33,13 +33,10 @@ mybatis:
     # 下划线转驼峰：user_name -> userName
   type-aliases-package: com.expense.entity
 
-# 日志：代码通过 commons-logging 的 Log/LogFactory 输出，
-# 底层由 Spring Boot 的 SLF4J + Logback 接收，只输出到控制台，不落盘
-# 末尾的 (文件名:行号) 供 IDE 控制台识别为可点击的跳转链接
-# 日志模式：(文件名:行号) 紧跟级别之后，供 IDE 控制台点击跳转到源码；单引号保留反斜杠，\) 为该 Logback 版本的转义写法
+# 日志：只输出到控制台，不落盘；(文件名.java:行号) 供 IDE 控制台识别为可点击的源码链接
+# 单引号保留反斜杠，\) 为 Logback 1.5 的模式转义（未转义的 ) 会截断后续模式）
 logging:
   level:
-    root: info
-    com.expense: debug
+    com.expense: info
   pattern:
-    console: '%d{yyyy-MM-dd HH:mm:ss.SSS} %-5level (%F:%L\) %logger{36} - %msg%n'
+    console: '%d{yyyy-MM-dd HH:mm:ss.SSS} %5p (%F:%L\) - %m%n'

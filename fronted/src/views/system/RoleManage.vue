@@ -46,9 +46,9 @@
 
         <el-table-column prop="roleName" label="角色名称" width="160" />
 
-        <el-table-column label="数据范围" width="140">
+        <el-table-column label="数据范围" width="210">
           <template #default="{ row }">
-            {{ dictStore.label('DataScope', row.dataScope) }}
+            {{ scopeText(row) }}
           </template>
         </el-table-column>
 
@@ -117,6 +117,34 @@
             />
           </el-select>
         </el-form-item>
+        <el-form-item v-if="form.dataScope === 5" label="指定公司" prop="scopeCompanyId">
+          <el-select
+            v-model="form.scopeCompanyId"
+            placeholder="请选择可查看数据的公司"
+            style="width: 100%"
+          >
+            <el-option
+              v-for="item in companies"
+              :key="item.id"
+              :label="item.companyName"
+              :value="item.id"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item v-if="form.dataScope === 6" label="指定部门" prop="scopeDeptId">
+          <el-select
+            v-model="form.scopeDeptId"
+            placeholder="请选择可查看数据的部门（含下级部门）"
+            style="width: 100%"
+          >
+            <el-option
+              v-for="item in depts"
+              :key="item.id"
+              :label="`${item.companyName || '未分配公司'} / ${item.deptName}`"
+              :value="item.id"
+            />
+          </el-select>
+        </el-form-item>
         <el-form-item label="显示排序" prop="sortNo">
           <el-input-number v-model="form.sortNo" :min="0" :max="9999" controls-position="right" />
         </el-form-item>
@@ -156,7 +184,7 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus, RefreshLeft } from '@element-plus/icons-vue'
 
-import { createRole, deleteRole, listRoles, updateRole } from '@/api/system'
+import { createRole, deleteRole, listCompanyOptions, listDeptOptions, listRoles, updateRole } from '@/api/system'
 import { showError } from '@/api/request'
 import { useDictStore } from '@/stores/dict'
 import { useUserStore } from '@/stores/user'
@@ -172,6 +200,37 @@ const isAdminRole = (role) => String(role?.roleCode || '').toUpperCase() === 'AD
 const loading = ref(false)
 const saving = ref(false)
 const roles = ref([])
+const companies = ref([])
+const depts = ref([])
+
+const companyName = (id) => companies.value.find((item) => item.id === id)?.companyName || ''
+const deptName = (id) => {
+  const dept = depts.value.find((item) => item.id === id)
+  if (!dept) return ''
+  return `${dept.companyName ? `${dept.companyName} / ` : ''}${dept.deptName}`
+}
+
+/** 数据范围展示：指定公司/部门时追加目标名称 */
+function scopeText(role) {
+  const label = dictStore.label('DataScope', role.dataScope)
+  if (role.dataScope === 5) {
+    return `${label}（${companyName(role.scopeCompanyId) || '未指定'}）`
+  }
+  if (role.dataScope === 6) {
+    return `${label}（${deptName(role.scopeDeptId) || '未指定'}）`
+  }
+  return label
+}
+
+async function loadScopeOptions() {
+  try {
+    const [companyList, deptList] = await Promise.all([listCompanyOptions(), listDeptOptions()])
+    companies.value = Array.isArray(companyList) ? companyList : []
+    depts.value = Array.isArray(deptList) ? deptList : []
+  } catch (error) {
+    showError(error, '公司/部门选项加载失败')
+  }
+}
 
 const query = reactive({
   keyword: '',
@@ -223,6 +282,8 @@ const emptyForm = () => ({
   roleCode: '',
   roleName: '',
   dataScope: 3,
+  scopeCompanyId: null,
+  scopeDeptId: null,
   sortNo: 0,
   status: 0,
   description: ''
@@ -245,7 +306,9 @@ const rules = {
     { required: true, message: '请输入角色名称', trigger: 'blur' },
     { max: 32, message: '角色名称不能超过 32 个字符', trigger: 'blur' }
   ],
-  dataScope: [{ required: true, message: '请选择数据范围', trigger: 'change' }]
+  dataScope: [{ required: true, message: '请选择数据范围', trigger: 'change' }],
+  scopeCompanyId: [{ required: true, message: '请选择指定公司', trigger: 'change' }],
+  scopeDeptId: [{ required: true, message: '请选择指定部门', trigger: 'change' }]
 }
 
 function resetForm() {
@@ -268,6 +331,8 @@ function openEdit(role) {
     roleCode: role.roleCode || '',
     roleName: role.roleName || '',
     dataScope: role.dataScope ?? 3,
+    scopeCompanyId: role.scopeCompanyId || null,
+    scopeDeptId: role.scopeDeptId || null,
     sortNo: role.sortNo ?? 0,
     status: role.status ?? 0,
     description: role.description || ''
@@ -281,6 +346,8 @@ function buildPayload(role) {
     roleCode: role.roleCode,
     roleName: role.roleName,
     dataScope: role.dataScope ?? 3,
+    scopeCompanyId: role.dataScope === 5 ? role.scopeCompanyId || null : null,
+    scopeDeptId: role.dataScope === 6 ? role.scopeDeptId || null : null,
     sortNo: role.sortNo ?? 0,
     status: role.status,
     description: role.description || ''
@@ -293,10 +360,21 @@ async function submitForm() {
   const valid = await formRef.value.validate().catch(() => false)
   if (!valid) return
 
+  if (form.dataScope === 5 && !form.scopeCompanyId) {
+    ElMessage.warning('请选择指定公司')
+    return
+  }
+  if (form.dataScope === 6 && !form.scopeDeptId) {
+    ElMessage.warning('请选择指定部门')
+    return
+  }
+
   const payload = {
     roleCode: form.roleCode.trim(),
     roleName: form.roleName.trim(),
     dataScope: form.dataScope,
+    scopeCompanyId: form.dataScope === 5 ? form.scopeCompanyId : null,
+    scopeDeptId: form.dataScope === 6 ? form.scopeDeptId : null,
     sortNo: form.sortNo ?? 0,
     status: form.status,
     description: (form.description || '').trim()
@@ -367,7 +445,10 @@ async function handleDelete(role) {
   }
 }
 
-onMounted(loadRoles)
+onMounted(() => {
+  loadScopeOptions()
+  loadRoles()
+})
 </script>
 
 <style scoped>
