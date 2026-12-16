@@ -23,8 +23,14 @@ public class Role extends BaseEntity {
     /** 角色名称 */
     private String roleName;
 
-    /** 数据权限：1全部 2本部门及以下 3仅本人 */
+    /** 数据权限：1全部 2本部门及以下 3仅本人 4本公司 5指定公司 6指定部门及以下 */
     private Integer dataScope;
+
+    /** 指定公司ID（data_scope=5 时生效） */
+    private Integer scopeCompanyId;
+
+    /** 指定部门ID（data_scope=6 时生效） */
+    private Integer scopeDeptId;
 
     /** 角色说明 */
     private String description;

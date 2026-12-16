@@ -80,15 +80,13 @@ const routes = [
         }
       },
       {
-        path: 'project',
-        name: 'ProjectList',
-        component: () => import('@/views/Placeholder.vue'),
+        path: 'company',
+        name: 'OrgManage',
+        component: () => import('@/views/company/OrgManage.vue'),
         meta: {
-          title: '项目费用',
-          icon: 'Folder',
-          module: 'project',
-          desc: '项目预算执行情况跟踪，报销单可按项目归集费用并校验预算余额。',
-          tables: ['project']
+          title: '机构部门',
+          icon: 'OfficeBuilding',
+          permission: 'company:view'
         }
       },
       {

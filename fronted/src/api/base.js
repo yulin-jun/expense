@@ -1,27 +1,11 @@
 import request from './request'
 
 /**
- * 基础数据接口：项目 / 费用标准 / 规则引擎
- * 对应 project、expense_standard、rule + rule_condition 表。
+ * 基础数据接口：费用标准 / 规则引擎
+ * 对应 expense_standard、rule + rule_condition 表。
  * 状态：后端尚未提供对应 Controller，以下为约定契约。
+ * 公司接口见 api/system.js。
  */
-
-/* ------------------------------ 项目 ------------------------------ */
-
-/** 项目分页 */
-export function pageProjects(params) {
-  return request.get('/project/page', { params })
-}
-
-/** 项目下拉选项（报销单选择归属项目时使用） */
-export function listProjectOptions() {
-  return request.get('/project/options')
-}
-
-/** 新建项目 */
-export function createProject(data) {
-  return request.post('/project', data)
-}
 
 /* ---------------------------- 费用标准 ---------------------------- */
 

@@ -239,7 +239,7 @@ const apiStatus = [
   { name: '报销单', path: '/claim/**', ready: false },
   { name: '审批中心', path: '/approval/**', ready: false },
   { name: '发票与 OCR', path: '/invoice/**', ready: false },
-  { name: '项目 / 标准 / 规则', path: '/project · /standard · /rule', ready: false }
+  { name: '公司 / 标准 / 规则', path: '/company · /standard · /rule', ready: false }
 ]
 
 const auditTagType = (code) => {

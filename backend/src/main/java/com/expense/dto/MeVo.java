@@ -15,6 +15,10 @@ public class MeVo {
     private String realName;
     private Integer deptId;
     private String deptName;
+    private Integer companyId;
+    private String companyName;
+    /** 当前用户合并后的数据范围说明，如「本部门及以下（技术研发部）」 */
+    private String dataScopeDesc;
     private String position;
     private String jobLevel;
     private String phone;

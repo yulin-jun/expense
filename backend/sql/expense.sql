@@ -6,9 +6,9 @@
 -- 公共字段：id / data_delete_flag / create_time / update_time（对应 BaseEntity 四个属性）
 -- 外键策略：逻辑外键（应用层维护），不使用物理 FOREIGN KEY
 -- 金额规范：一律 decimal，禁止 float/double；比例类字段 decimal(5,2)
--- 命名规范：表名不带前缀，统一小写下划线（user/role/rule/permission/project/invoice
+-- 命名规范：表名不带前缀，统一小写下划线（user/role/rule/permission/invoice
 --           均为 MySQL 非保留字，DDL 内统一加反引号，SQL 中建议保持一致）
--- 共 19 张表，分 8 组：组织权限 / 项目 / 报销单据 / 费用标准 / 发票识别 / 规则引擎 / 审批流程 / 日志
+-- 共 19 张表，分 7 组：组织权限 / 报销单据 / 费用标准 / 发票识别 / 规则引擎 / 审批流程 / 日志
 -- =====================================================================================
 
 -- 【执行说明】
@@ -21,8 +21,27 @@ USE `expense`;
 SET NAMES utf8mb4;
 
 -- =====================================================================================
--- 一、组织与权限（6 表）
+-- 一、组织与权限（7 表）
 -- =====================================================================================
+
+-- ------------------------------------------------------------------------------------
+-- 公司表：多公司隔离的顶层组织，部门挂在公司下，报销按公司整体归集
+-- ------------------------------------------------------------------------------------
+CREATE TABLE `company` (
+  `id`               int unsigned NOT NULL AUTO_INCREMENT             COMMENT '主键',
+  `company_code`     varchar(32)  NOT NULL                            COMMENT '公司编码',
+  `company_name`     varchar(128) NOT NULL                            COMMENT '公司名称',
+  `contact_person`   varchar(32)  NOT NULL DEFAULT ''                 COMMENT '联系人',
+  `phone`            varchar(32)  NOT NULL DEFAULT ''                 COMMENT '联系电话',
+  `address`          varchar(255) NOT NULL DEFAULT ''                 COMMENT '公司地址',
+  `sort_no`          int          NOT NULL DEFAULT 0                  COMMENT '显示排序',
+  `status`           tinyint      NOT NULL DEFAULT 0                  COMMENT '状态：0启用 1停用',
+  `data_delete_flag` tinyint      NOT NULL DEFAULT 0                  COMMENT '删除标记：0正常 1已删除',
+  `create_time`      datetime     NOT NULL DEFAULT CURRENT_TIMESTAMP  COMMENT '创建时间',
+  `update_time`      datetime     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_company_code` (`company_code`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='公司表';
 
 -- ------------------------------------------------------------------------------------
 -- 1. 部门表：支撑"部门负责人审批"与"部门数据权限"两级流转
@@ -31,6 +50,7 @@ CREATE TABLE `department` (
   `id`               int unsigned NOT NULL AUTO_INCREMENT             COMMENT '主键',
   `dept_code`        varchar(32)  NOT NULL                            COMMENT '部门编码',
   `dept_name`        varchar(64)  NOT NULL                            COMMENT '部门名称',
+  `company_id`       int unsigned NOT NULL DEFAULT 0                  COMMENT '所属公司ID',
   `parent_id`        int unsigned NOT NULL DEFAULT 0                  COMMENT '上级部门ID，0表示顶级',
   `ancestors`        varchar(255) NOT NULL DEFAULT '0'                COMMENT '祖级路径，如 0,1,3，用于子树查询',
   `leader_id`        int unsigned NOT NULL DEFAULT 0                  COMMENT '部门负责人用户ID',
@@ -42,6 +62,7 @@ CREATE TABLE `department` (
   `update_time`      datetime     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
   PRIMARY KEY (`id`),
   UNIQUE KEY `uk_dept_code` (`dept_code`),
+  KEY `idx_company_id` (`company_id`),
   KEY `idx_parent_id` (`parent_id`),
   KEY `idx_leader_id` (`leader_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='部门表';
@@ -84,7 +105,9 @@ CREATE TABLE `role` (
   `id`               int unsigned NOT NULL AUTO_INCREMENT             COMMENT '主键',
   `role_code`        varchar(32)  NOT NULL                            COMMENT '角色编码，如 ADMIN/FINANCE/MANAGER/EMPLOYEE',
   `role_name`        varchar(32)  NOT NULL                            COMMENT '角色名称',
-  `data_scope`       tinyint      NOT NULL DEFAULT 3                  COMMENT '数据权限：1全部 2本部门及以下 3仅本人',
+  `data_scope`       tinyint      NOT NULL DEFAULT 3                  COMMENT '数据权限：1全部 2本部门及以下 3仅本人 4本公司 5指定公司 6指定部门及以下',
+  `scope_company_id` int unsigned NOT NULL DEFAULT 0                  COMMENT '指定公司ID（data_scope=5 时生效）',
+  `scope_dept_id`    int unsigned NOT NULL DEFAULT 0                  COMMENT '指定部门ID（data_scope=6 时生效）',
   `description`      varchar(255) NOT NULL DEFAULT ''                 COMMENT '角色说明',
   `sort_no`          int          NOT NULL DEFAULT 0                  COMMENT '显示排序',
   `status`           tinyint      NOT NULL DEFAULT 0                  COMMENT '状态：0启用 1停用',
@@ -148,41 +171,11 @@ CREATE TABLE `role_permission` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='角色权限关联表';
 
 -- =====================================================================================
--- 二、项目（1 表）
+-- 二、报销流程 —— 单头与明细（2 表）
 -- =====================================================================================
 
 -- ------------------------------------------------------------------------------------
--- 7. 项目表：报销单按项目归集成本，预算余量是规则引擎的资金约束输入
---    used_amount 在报销单审批通过/支付时累加，供规则 R006 预算校验读取
--- ------------------------------------------------------------------------------------
-CREATE TABLE `project` (
-  `id`               int unsigned NOT NULL AUTO_INCREMENT             COMMENT '主键',
-  `project_code`     varchar(32)  NOT NULL                            COMMENT '项目编号',
-  `project_name`     varchar(128) NOT NULL                            COMMENT '项目名称',
-  `dept_id`          int unsigned NOT NULL DEFAULT 0                  COMMENT '归属部门ID',
-  `manager_id`       int unsigned NOT NULL DEFAULT 0                  COMMENT '项目负责人用户ID',
-  `budget_amount`    decimal(14,2) NOT NULL DEFAULT 0.00              COMMENT '预算总额',
-  `used_amount`      decimal(14,2) NOT NULL DEFAULT 0.00              COMMENT '已使用金额（累计报销额）',
-  `start_date`       date         DEFAULT NULL                        COMMENT '项目开始日期',
-  `end_date`         date         DEFAULT NULL                        COMMENT '项目结束日期',
-  `status`           tinyint      NOT NULL DEFAULT 0                  COMMENT '状态：0进行中 1已结项 2已暂停',
-  `remark`           varchar(255) NOT NULL DEFAULT ''                 COMMENT '备注',
-  `data_delete_flag` tinyint      NOT NULL DEFAULT 0                  COMMENT '删除标记：0正常 1已删除',
-  `create_time`      datetime     NOT NULL DEFAULT CURRENT_TIMESTAMP  COMMENT '创建时间',
-  `update_time`      datetime     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
-  PRIMARY KEY (`id`),
-  UNIQUE KEY `uk_project_code` (`project_code`),
-  KEY `idx_dept_id` (`dept_id`),
-  KEY `idx_manager_id` (`manager_id`),
-  KEY `idx_status` (`status`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='项目表';
-
--- =====================================================================================
--- 三、报销流程 —— 单头与明细（2 表）
--- =====================================================================================
-
--- ------------------------------------------------------------------------------------
--- 8. 报销单主表（报销申请单头）
+-- 7. 报销单主表（报销申请单头）
 --    流程状态机：
 --      0草稿 --提交--> 1待机审 --规则拦截--> 2机审拦截
 --                                 |--通过/警告--> 3待审批 --> 4审批中 --> 5审批通过 --> 7已支付
@@ -197,7 +190,7 @@ CREATE TABLE `expense_claim` (
   `applicant_id`        int unsigned NOT NULL                         COMMENT '报销人用户ID',
   `applicant_name`      varchar(32)  NOT NULL DEFAULT ''              COMMENT '报销人姓名快照',
   `dept_id`             int unsigned NOT NULL DEFAULT 0               COMMENT '报销人部门ID快照',
-  `project_id`          int unsigned NOT NULL DEFAULT 0               COMMENT '归属项目ID，0表示非项目费用',
+  `company_id`          int unsigned NOT NULL DEFAULT 0               COMMENT '归属公司ID（报销按公司整体归集）',
   `claim_type`          tinyint      NOT NULL DEFAULT 1               COMMENT '报销类型：1差旅费 2办公费 3业务招待费 4交通费 5其他',
   `title`               varchar(128) NOT NULL DEFAULT ''              COMMENT '报销事由标题',
   `reason`              varchar(500) NOT NULL DEFAULT ''              COMMENT '详细事由说明',
@@ -225,14 +218,14 @@ CREATE TABLE `expense_claim` (
   UNIQUE KEY `uk_claim_no` (`claim_no`),
   KEY `idx_applicant_status` (`applicant_id`,`status`),
   KEY `idx_dept_status` (`dept_id`,`status`),
-  KEY `idx_project_id` (`project_id`),
+  KEY `idx_company_id` (`company_id`),
   KEY `idx_approver_status` (`current_approver_id`,`status`),
   KEY `idx_status_submit_time` (`status`,`submit_time`),
   KEY `idx_create_time` (`create_time`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='报销单主表';
 
 -- ------------------------------------------------------------------------------------
--- 9. 报销明细表（报销记录详细，内含发票识别结果快照字段）
+-- 8. 报销明细表（报销记录详细，内含发票识别结果快照字段）
 --    设计说明：
 --      a) 一行 = 一笔费用 + 一张发票（或无票费用），报销单维度汇总到主表 total_amount；
 --      b) invoice_* 系列字段是对 invoice 识别结果的"时点快照"：发票被重新识别、
@@ -276,11 +269,11 @@ CREATE TABLE `expense_item` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='报销明细表（含发票识别结果快照）';
 
 -- =====================================================================================
--- 四、费用标准（规则引擎阈值数据源，1 表）
+-- 三、费用标准（规则引擎阈值数据源，1 表）
 -- =====================================================================================
 
 -- ------------------------------------------------------------------------------------
--- 10. 费用标准表：住宿/餐饮/交通等限额。规则 R005 按 (报销类型, 费用类型, 职级, 城市级别)
+-- 9. 费用标准表：住宿/餐饮/交通等限额。规则 R005 按 (报销类型, 费用类型, 职级, 城市级别)
 --     四元组命中唯一标准，超标即触发拦截
 -- ------------------------------------------------------------------------------------
 CREATE TABLE `expense_standard` (
@@ -307,11 +300,11 @@ CREATE TABLE `expense_standard` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='费用标准表';
 
 -- =====================================================================================
--- 五、发票与识别信息（3 表）
+-- 四、发票与识别信息（3 表）
 -- =====================================================================================
 
 -- ------------------------------------------------------------------------------------
--- 11. 发票表（发票池 / 识别结果结构化主体）
+-- 10. 发票表（发票池 / 识别结果结构化主体）
 --     核验说明：系统不具备税局验真接口，业务上以"OCR 识别成功"作为"发票核验通过"，
 --     故 ocr_status=2 时同事务将 verify_status 置 1；字段独立保留以便后续接入验真接口。
 --     发票池独立于报销单：一张发票可先入库，之后被某张报销单引用（use_flag 控制）。
@@ -359,7 +352,7 @@ CREATE TABLE `invoice` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='发票表（识别信息主表）';
 
 -- ------------------------------------------------------------------------------------
--- 12. 发票明细行表（增值税发票货物/服务清单，OCR 明细区识别结果）
+-- 11. 发票明细行表（增值税发票货物/服务清单，OCR 明细区识别结果）
 -- ------------------------------------------------------------------------------------
 CREATE TABLE `invoice_item` (
   `id`               int unsigned NOT NULL AUTO_INCREMENT             COMMENT '主键',
@@ -381,7 +374,7 @@ CREATE TABLE `invoice_item` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='发票明细行表';
 
 -- ------------------------------------------------------------------------------------
--- 13. OCR 识别记录表（每次识别请求一条，保留原始报文，便于复现与算法调优）
+-- 12. OCR 识别记录表（每次识别请求一条，保留原始报文，便于复现与算法调优）
 --     raw_result 存引擎原始报文；结构化结果落在 invoice / invoice_item
 -- ------------------------------------------------------------------------------------
 CREATE TABLE `ocr_record` (
@@ -407,11 +400,11 @@ CREATE TABLE `ocr_record` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='OCR识别记录表';
 
 -- =====================================================================================
--- 六、规则引擎（3 表）
+-- 五、规则引擎（3 表）
 -- =====================================================================================
 
 -- ------------------------------------------------------------------------------------
--- 14. 规则主表
+-- 13. 规则主表
 --     expression 存可执行表达式（SpEL/QLExpress），condition_json 存前端可视化配置；
 --     引擎优先解析 condition_json 执行，复杂规则回落到 expression。
 --     action 决定命中处置：1通过 2警告(可继续人工审批) 3拦截(直接驳回)
@@ -443,7 +436,7 @@ CREATE TABLE `rule` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='审核规则表';
 
 -- ------------------------------------------------------------------------------------
--- 15. 规则条件明细表：一条规则可含多个条件，同 group_no 为同组（组内按 logic_type 组合），
+-- 14. 规则条件明细表：一条规则可含多个条件，同 group_no 为同组（组内按 logic_type 组合），
 --     组按 sort_no 顺序求值，满足"条件组可视化配置"
 -- ------------------------------------------------------------------------------------
 CREATE TABLE `rule_condition` (
@@ -465,7 +458,7 @@ CREATE TABLE `rule_condition` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='规则条件明细表';
 
 -- ------------------------------------------------------------------------------------
--- 16. 规则执行日志表：一次机审对每条规则写一行（命中与否均记录），
+-- 15. 规则执行日志表：一次机审对每条规则写一行（命中与否均记录），
 --     支撑"为什么被拦截"的可解释性展示与规则命中率统计
 -- ------------------------------------------------------------------------------------
 CREATE TABLE `rule_execute_log` (
@@ -497,11 +490,11 @@ CREATE TABLE `rule_execute_log` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='规则执行日志表';
 
 -- =====================================================================================
--- 七、审批流程（2 表）
+-- 六、审批流程（2 表）
 -- =====================================================================================
 
 -- ------------------------------------------------------------------------------------
--- 17. 流程节点配置表：按 flow_code 定义审批链，condition_expr 支持金额分级审批
+-- 16. 流程节点配置表：按 flow_code 定义审批链，condition_expr 支持金额分级审批
 --     （如 total_amount>10000 才走总经理节点），approver_type 决定审批人解析方式
 -- ------------------------------------------------------------------------------------
 CREATE TABLE `flow_node` (
@@ -525,7 +518,7 @@ CREATE TABLE `flow_node` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='审批流程节点配置表';
 
 -- ------------------------------------------------------------------------------------
--- 18. 审批记录表（同时承担待办任务）：action=0 表示该节点待处理；
+-- 17. 审批记录表（同时承担待办任务）：action=0 表示该节点待处理；
 --     每次审批动作写一行，驳回后重新提交会新增 round_no 自增的同序号记录，保留完整轨迹
 -- ------------------------------------------------------------------------------------
 CREATE TABLE `approval_record` (
@@ -552,11 +545,11 @@ CREATE TABLE `approval_record` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='审批记录表';
 
 -- =====================================================================================
--- 八、操作日志（1 表）
+-- 七、操作日志（1 表）
 -- =====================================================================================
 
 -- ------------------------------------------------------------------------------------
--- 19. 操作日志表：记录规则维护、单据审批、权限变更等敏感操作，满足合规审计
+-- 18. 操作日志表：记录规则维护、单据审批、权限变更等敏感操作，满足合规审计
 -- ------------------------------------------------------------------------------------
 CREATE TABLE `operation_log` (
   `id`               int unsigned NOT NULL AUTO_INCREMENT             COMMENT '主键',
@@ -581,34 +574,42 @@ CREATE TABLE `operation_log` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='操作日志表';
 
 -- =====================================================================================
--- 九、初始化数据（可按需整段删除）
+-- 八、初始化数据（可按需整段删除）
 --     所有账号初始密码均为 123456
 --     MD5("123456") = e10adc3949ba59abbe56e057f20f883e
 -- =====================================================================================
 
--- 9.1 部门
-INSERT INTO `department` (`id`,`dept_code`,`dept_name`,`parent_id`,`ancestors`,`leader_id`,`sort_no`) VALUES
-(1,'D001','总公司',0,'0',1,1),
-(2,'D002','财务部',1,'0,1',4,2),
-(3,'D003','技术研发部',1,'0,1',3,3),
-(4,'D004','市场部',1,'0,1',5,4);
+-- 9.1 公司
+INSERT INTO `company` (`id`,`company_code`,`company_name`,`contact_person`,`phone`,`sort_no`) VALUES
+(1,'C001','星云科技有限公司','陈明','021-60001001',1),
+(2,'C002','远航供应链有限公司','周航','021-60001002',2);
 
--- 9.2 用户
+-- 9.2 部门
+INSERT INTO `department` (`id`,`dept_code`,`dept_name`,`company_id`,`parent_id`,`ancestors`,`leader_id`,`sort_no`) VALUES
+(1,'D001','总公司',1,0,'0',1,1),
+(2,'D002','财务部',1,1,'0,1',4,2),
+(3,'D003','技术研发部',1,1,'0,1',3,3),
+(4,'D004','市场部',1,1,'0,1',5,4),
+(5,'D005','运营部',2,0,'0',6,5),
+(6,'D006','商务部',2,0,'0',0,6);
+
+-- 9.3 用户
 INSERT INTO `user` (`id`,`username`,`password`,`real_name`,`employee_no`,`dept_id`,`position`,`job_level`,`phone`,`email`) VALUES
 (1,'admin','e10adc3949ba59abbe56e057f20f883e','系统管理员','A0001',1,'系统管理员','M3','13800000001','admin@expense.com'),
 (2,'zhangsan','e10adc3949ba59abbe56e057f20f883e','张三','A0002',3,'高级工程师','P5','13800000002','zhangsan@expense.com'),
 (3,'lisi','e10adc3949ba59abbe56e057f20f883e','李四','A0003',3,'技术研发部经理','M2','13800000003','lisi@expense.com'),
 (4,'wangwu','e10adc3949ba59abbe56e057f20f883e','王五','A0004',2,'财务审核专员','P6','13800000004','wangwu@expense.com'),
-(5,'zhaoliu','e10adc3949ba59abbe56e057f20f883e','赵六','A0005',4,'市场部经理','M2','13800000005','zhaoliu@expense.com');
+(5,'zhaoliu','e10adc3949ba59abbe56e057f20f883e','赵六','A0005',4,'市场部经理','M2','13800000005','zhaoliu@expense.com'),
+(6,'sunqi','e10adc3949ba59abbe56e057f20f883e','孙七','A0006',5,'运营部经理','M2','13800000006','sunqi@expense.com');
 
--- 9.3 角色
+-- 9.4 角色
 INSERT INTO `role` (`id`,`role_code`,`role_name`,`data_scope`,`description`) VALUES
 (1,'ADMIN','系统管理员',1,'全部数据权限，负责用户、角色、规则维护'),
 (2,'FINANCE','财务审核员',1,'全公司单据复核与付款，可查看全部报销单'),
 (3,'MANAGER','部门经理',2,'本部门数据权限，负责本部门报销审批'),
 (4,'EMPLOYEE','普通员工',3,'仅本人数据权限，发起报销申请');
 
--- 9.4 权限
+-- 9.5 权限
 INSERT INTO `permission` (`id`,`perm_code`,`perm_name`,`perm_type`,`parent_id`,`path`,`sort_no`) VALUES
 (1,'claim:list','报销单查询',2,0,'/claim/list',1),
 (2,'claim:view','报销单详情',2,0,'/claim/detail',2),
@@ -621,31 +622,26 @@ INSERT INTO `permission` (`id`,`perm_code`,`perm_name`,`perm_type`,`parent_id`,`
 (9,'invoice:view','发票查验',2,0,'/invoice/list',9),
 (10,'rule:view','规则列表',2,0,'/rule/list',10),
 (11,'rule:edit','规则维护',3,0,'',11),
-(12,'project:view','项目管理',2,0,'/project/list',12),
-(13,'project:edit','项目维护',3,0,'',13),
+(12,'company:view','机构部门',2,0,'/company/list',12),
+(13,'company:edit','机构维护',3,0,'',13),
 (14,'user:view','用户管理',2,0,'/user/list',14),
 (15,'user:edit','用户维护',3,0,'',15),
 (16,'report:view','统计报表',2,0,'/report/index',16);
 
--- 9.5 用户角色
+-- 9.6 用户角色
 INSERT INTO `user_role` (`user_id`,`role_id`) VALUES
-(1,1),(2,4),(3,3),(4,2),(5,3);
+(1,1),(2,4),(3,3),(4,2),(5,3),(6,3);
 
--- 9.6 角色权限
+-- 9.7 角色权限
 INSERT INTO `role_permission` (`role_id`,`perm_id`) VALUES
 -- ADMIN：全部权限
 (1,1),(1,2),(1,3),(1,4),(1,5),(1,6),(1,7),(1,8),(1,9),(1,10),(1,11),(1,12),(1,13),(1,14),(1,15),(1,16),
--- FINANCE：查看全部单据、机审复核、发票查验、规则查看、报表
-(2,1),(2,2),(2,6),(2,9),(2,10),(2,16),
--- MANAGER：查看本部门单据、审批、报表
-(3,1),(3,2),(3,7),(3,16),
+-- FINANCE：查看全部单据、机审复核、发票查验、规则查看、公司查看、报表
+(2,1),(2,2),(2,6),(2,9),(2,10),(2,12),(2,16),
+-- MANAGER：查看本部门单据、审批、公司查看（受数据范围约束）、报表
+(3,1),(3,2),(3,7),(3,12),(3,16),
 -- EMPLOYEE：单据查询/新增/修改/删除、发票上传
 (4,1),(4,2),(4,3),(4,4),(4,5),(4,8),(4,9);
-
--- 9.7 项目
-INSERT INTO `project` (`id`,`project_code`,`project_name`,`dept_id`,`manager_id`,`budget_amount`,`used_amount`,`start_date`,`end_date`,`status`) VALUES
-(1,'PRJ2026001','智能办公平台建设项目',3,3,500000.00,120000.00,'2026-01-01','2026-12-31',0),
-(2,'PRJ2026002','华东市场推广项目',4,5,200000.00,15000.00,'2026-03-01','2026-11-30',0);
 
 -- 9.8 费用标准
 INSERT INTO `expense_standard` (`standard_code`,`standard_name`,`claim_type`,`expense_type`,`job_level`,`city_level`,`limit_amount`,`limit_unit`,`exceed_ratio`,`effective_date`,`remark`) VALUES
@@ -663,7 +659,6 @@ INSERT INTO `rule` (`id`,`rule_code`,`rule_name`,`rule_category`,`claim_type`,`e
 (3,'R003','发票识别置信度校验',1,0,'#invoice.ocrConfidence < 80',0.00,'80',2,20,30,'OCR整体置信度低于80，提示人工核对原件'),
 (4,'R004','发票开具时限校验',5,0,'#dateDiff(#invoice.invoiceDate, #now) > 90',0.00,'90',2,15,40,'发票开具日期距提交日期超过90天'),
 (5,'R005','住宿费标准校验',2,1,'#item.amount > #standard.limitAmount * (1 + #standard.exceedRatio / 100)',0.00,'',3,30,50,'住宿费超出职级/城市级别对应的费用标准'),
-(6,'R006','项目预算余量校验',4,0,'#claim.totalAmount > (#project.budgetAmount - #project.usedAmount)',0.00,'',3,40,60,'报销金额超过项目剩余预算'),
 (7,'R007','大额报销强制复核',6,0,'#claim.totalAmount > 5000',5000.00,'',2,25,70,'单笔报销超过5000元，转财务人工复核'),
 (8,'R008','连号发票检测',1,0,'#serialInvoiceCount >= 3',0.00,'3',2,30,80,'同一销售方同日连号发票达3张及以上，存在拆单嫌疑');
 
@@ -674,8 +669,6 @@ INSERT INTO `rule_condition` (`rule_id`,`group_no`,`field_name`,`field_label`,`o
 (4,1,'invoice.invoice_date','开票日期','gt','now - 90d',3,1,1),
 (5,1,'item.expense_type','费用类型','eq','1',4,1,1),
 (5,1,'item.amount','报销金额','gt','standard.limit_amount',1,1,2),
-(6,1,'project.budget_amount','预算总额','not_null','',1,1,1),
-(6,1,'claim.total_amount','报销金额','gt','project.budget_amount - project.used_amount',1,1,2),
 (7,1,'claim.total_amount','报销金额','gt','5000',1,1,1);
 
 -- 9.11 审批流程节点（默认流程：部门经理 -> 财务审核 -> 大额加总经理）
@@ -685,7 +678,7 @@ INSERT INTO `flow_node` (`flow_code`,`flow_name`,`node_no`,`node_name`,`approver
 ('DEFAULT','默认报销审批流程',3,'总经理审批',1,'1','total_amount>10000',48);
 
 -- =====================================================================================
--- 十、常用查询验证（可选执行）
+-- 九、常用查询验证（可选执行）
 -- =====================================================================================
 -- 待我审批的报销单
 -- SELECT c.claim_no, c.title, c.total_amount, c.status

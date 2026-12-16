@@ -2,6 +2,8 @@ package com.expense.service.impl;
 
 import com.expense.dto.RoleSaveRequest;
 import com.expense.entity.Role;
+import com.expense.mapper.CompanyMapper;
+import com.expense.mapper.DepartmentMapper;
 import com.expense.mapper.PermissionMapper;
 import com.expense.mapper.RoleMapper;
 import com.expense.service.RoleService;
@@ -27,6 +29,10 @@ public class RoleServiceImpl implements RoleService {
     private RoleMapper roleMapper;
     @Autowired
     private PermissionMapper permissionMapper;
+    @Autowired
+    private CompanyMapper companyMapper;
+    @Autowired
+    private DepartmentMapper departmentMapper;
 
     @Override
     public List<Role> listAll() {
@@ -70,7 +76,7 @@ public class RoleServiceImpl implements RoleService {
         Role role = new Role();
         role.setRoleCode(roleCode);
         role.setRoleName(requireName(req.getRoleName()));
-        role.setDataScope(normalizeDataScope(req.getDataScope(), 3));
+        applyScope(role, req);
         role.setDescription(normalizeDescription(req.getDescription()));
         role.setSortNo(req.getSortNo() == null ? 0 : req.getSortNo());
         role.setStatus(normalizeStatus(req.getStatus(), 0));
@@ -111,7 +117,13 @@ public class RoleServiceImpl implements RoleService {
 
         existing.setRoleCode(builtinAdmin ? existing.getRoleCode() : roleCode);
         existing.setRoleName(requireName(req.getRoleName()));
-        existing.setDataScope(builtinAdmin ? 1 : normalizeDataScope(req.getDataScope(), 3));
+        if (builtinAdmin) {
+            existing.setDataScope(1);
+            existing.setScopeCompanyId(0);
+            existing.setScopeDeptId(0);
+        } else {
+            applyScope(existing, req);
+        }
         existing.setDescription(normalizeDescription(req.getDescription()));
         existing.setSortNo(req.getSortNo() == null ? existing.getSortNo() : req.getSortNo());
         existing.setStatus(builtinAdmin ? 0 : normalizeStatus(req.getStatus(), existing.getStatus()));
@@ -167,12 +179,47 @@ public class RoleServiceImpl implements RoleService {
         return value;
     }
 
+    /** 校验并写入数据范围；指定公司/部门仅在对应范围生效，其余情况清零 */
+    private void applyScope(Role role, RoleSaveRequest req) {
+        int scope = normalizeDataScope(req.getDataScope(), 3);
+        int companyId = 0;
+        int deptId = 0;
+        if (scope == 5) {
+            companyId = requireCompany(req.getScopeCompanyId());
+        } else if (scope == 6) {
+            deptId = requireDept(req.getScopeDeptId());
+        }
+        role.setDataScope(scope);
+        role.setScopeCompanyId(companyId);
+        role.setScopeDeptId(deptId);
+    }
+
+    private int requireCompany(Integer companyId) {
+        if (companyId == null || companyId <= 0) {
+            throw new IllegalArgumentException("请选择指定公司");
+        }
+        if (companyMapper.findById(companyId) == null) {
+            throw new IllegalArgumentException("指定的公司不存在");
+        }
+        return companyId;
+    }
+
+    private int requireDept(Integer deptId) {
+        if (deptId == null || deptId <= 0) {
+            throw new IllegalArgumentException("请选择指定部门");
+        }
+        if (departmentMapper.findById(deptId) == null) {
+            throw new IllegalArgumentException("指定的部门不存在");
+        }
+        return deptId;
+    }
+
     private Integer normalizeDataScope(Integer dataScope, Integer defaultValue) {
         if (dataScope == null) {
             return defaultValue;
         }
-        if (dataScope < 1 || dataScope > 3) {
-            throw new IllegalArgumentException("数据权限只能为 1（全部）、2（本部门及以下）或 3（仅本人）");
+        if (dataScope < 1 || dataScope > 6) {
+            throw new IllegalArgumentException("数据权限只能为 1（全部）、2（本部门及以下）、3（仅本人）、4（本公司）、5（指定公司）或 6（指定部门及以下）");
         }
         return dataScope;
     }

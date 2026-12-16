@@ -25,15 +25,25 @@ public interface RoleMapper {
             "</script>")
     int countByIds(@Param("ids") List<Integer> ids);
 
-    @Insert("insert into `role`(role_code, role_name, data_scope, description, sort_no, status, create_time, update_time)" +
-            " values(#{roleCode}, #{roleName}, #{dataScope}, #{description}, #{sortNo}, #{status}, now(), now())")
+    @Insert("insert into `role`(role_code, role_name, data_scope, scope_company_id, scope_dept_id," +
+            " description, sort_no, status, create_time, update_time)" +
+            " values(#{roleCode}, #{roleName}, #{dataScope}, #{scopeCompanyId}, #{scopeDeptId}," +
+            " #{description}, #{sortNo}, #{status}, now(), now())")
     @Options(useGeneratedKeys = true, keyProperty = "id")
     int insert(Role role);
 
     @Update("update `role` set role_code=#{roleCode}, role_name=#{roleName}, data_scope=#{dataScope}," +
+            " scope_company_id=#{scopeCompanyId}, scope_dept_id=#{scopeDeptId}," +
             " description=#{description}, sort_no=#{sortNo}, status=#{status}, update_time=now()" +
             " where id=#{id} and data_delete_flag=0")
     int update(Role role);
+
+    /** 用户通过启用角色获得的数据权限角色（用于合并数据范围） */
+    @Select("select r.* from `role` r" +
+            " join user_role ur on ur.role_id = r.id and ur.data_delete_flag = 0" +
+            " where ur.user_id = #{userId} and r.data_delete_flag = 0 and r.status = 0" +
+            " order by r.sort_no, r.id")
+    List<Role> selectEnabledRolesByUserId(Integer userId);
 
     @Update("update `role` set data_delete_flag=1, update_time=now() where id=#{id} and data_delete_flag=0")
     int logicalDelete(Integer id);

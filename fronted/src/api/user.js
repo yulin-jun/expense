@@ -26,6 +26,11 @@ export function getMe() {
   return request.get('/user/me')
 }
 
+/** 人员下拉（部门负责人选择，登录即可访问，按数据权限过滤） */
+export function listUserOptions() {
+  return request.get('/user/options')
+}
+
 /**
  * 人员分页
  * @param {object} params

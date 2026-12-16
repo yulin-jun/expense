@@ -83,10 +83,6 @@ const PLANS = {
     ],
     features: ['发票上传与 OCR 识别进度', '票面字段校对与人工修正', '按发票号码查重', '被报销单引用状态追踪']
   },
-  project: {
-    apis: ['GET /project/page', 'GET /project/options', 'POST /project'],
-    features: ['项目列表与预算执行率', '报销金额按项目归集', '预算余额校验', '项目结项与暂停']
-  },
   standard: {
     apis: ['GET /standard/page', 'GET /standard/match'],
     features: ['限额标准维护（四元组匹配）', '允许上浮比例配置', '生效/失效日期区间', '填单时实时限额提示']

@@ -41,8 +41,8 @@ public class ExpenseClaim extends BaseEntity {
     /** 报销人部门ID快照 */
     private Integer deptId;
 
-    /** 归属项目ID，0表示非项目费用 */
-    private Integer projectId;
+    /** 归属公司ID（报销按公司整体归集） */
+    private Integer companyId;
 
     /** 报销类型：1差旅费 2办公费 3业务招待费 4交通费 5其他 */
     private Integer claimType;

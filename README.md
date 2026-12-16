@@ -10,7 +10,7 @@
 
 | 模块 | 技术栈 | 端口 | 当前状态 |
 | --- | --- | --- | --- |
-| `backend` | Spring Boot 4.1.0、MyBatis 4.1.0、MySQL 8、JDK 21 | **可配置**，当前 3000 | 已实现登录认证、人员管理与角色权限、数据字典；同时托管前端页面（单端口访问）；业务模块待开发 |
+| `backend` | Spring Boot 4.1.0、MyBatis 4.1.0、MySQL 8、JDK 21 | **可配置**，当前 3000 | 已实现登录认证、人员管理与角色权限、数据字典、机构部门（公司/部门树形维护 + 数据权限，报销按公司整体归集）；同时托管前端页面（单端口访问）；其余业务模块待开发 |
 | `fronted` | Vue 3.5、Vite 6、Pinia、Vue Router 4、Element Plus（**全 JavaScript，无 TS**） | 构建产物由后端托管；开发态 5318 | 登录 / 权限管理（人员、角色权限）/ 字典已对接；业务页交互骨架就绪 |
 | `ocr` | PaddleOCR 2.7.3、FastAPI、Python 3.12（CPU） | 8001 | 独立 HTTP 服务可运行，尚未纳入版本管理 |
 
@@ -29,7 +29,7 @@ Spring Boot ──(规划，待 InvoiceController 实现)──▶ OCR Service (
 
 > 路径约定：**后端所有接口统一以 `/api` 为前缀**。这样页面路由（`/claim/12`、`/approval/todo`）与接口路径（`/api/claim/12`、`/api/approval/todo/page`）互不冲突，同一端口下可共存。
 
-数据模型见 `backend/sql/expense.sql`：**19 张表 / 8 组**（组织权限、项目、报销单据、费用标准、发票识别、规则引擎、审批流程、日志）。
+数据模型见 `backend/sql/expense.sql`：**19 张表 / 7 组**（组织权限、报销单据、费用标准、发票识别、规则引擎、审批流程、日志）。
 
 ---
 
@@ -46,7 +46,7 @@ expense/
 │       │   ├── controller/    UserController、RoleController、PermissionController、DictController、DeptController（均挂 /api 前缀）
 │       │   ├── service/ mapper/   用户 / 角色服务与 Mapper
 │       │   ├── security/      PermissionChecker（按权限标识校验，无权限 403）
-│       │   ├── entity/        19 张表对应的实体 + Result 统一响应
+│       │   ├── entity/        20 张表对应的实体 + Result 统一响应
 │       │   ├── dict/          7 个模块字典类 → 30 个字典 / 121 项（不落库）
 │       │   ├── config/        WebConfig（拦截器）、SpaResourceConfig（页面托管与路由回退）
 │       │   ├── interceptors/  LoginInterceptor（JWT 校验，仅拦 /api/**）
@@ -58,8 +58,9 @@ expense/
 │   └── 接口文档.md             前后端联调契约（全局约定 + 各模块接口 + 联调示例）
 ├── fronted/                   Vue 3 前端
 │   ├── src/api/               请求层（request.js + 按资源拆分，基址 /api）
+│   ├── src/components/         OrgTree（左侧公司 → 部门组织树，人员管理页使用）
 │   ├── src/stores/            user（资料与权限）、dict
-│   ├── src/views/             Login、Dashboard、claim/*、approval/*、system/*（人员管理、角色管理、角色权限）、Placeholder
+│   ├── src/views/             Login、Dashboard、claim/*、approval/*、company/*（机构部门）、system/*（人员管理、角色管理、角色权限）、Placeholder
 │   ├── .env.development       开发态基址与代理目标
 │   └── .env.production        构建态基址（同源 /api）
 └── ocr/                       PaddleOCR 识别服务（当前被 .gitignore 排除）
@@ -92,6 +93,7 @@ mysql -u root -p < backend/sql/expense.sql
 ```
 
 脚本会创建 `expense` 库、19 张表及字典基础数据。重复执行前需先 `DROP DATABASE expense;`。
+已有旧库（保留数据）请对照 `backend/sql/expense.sql` 手动同步表结构；本目录仅保留 `expense.sql` 一个建库脚本。
 
 ### 2. 确认数据源与端口
 
@@ -192,7 +194,8 @@ cd ocr
 - 统一响应体 `Result<T>`：`{ code, message, data }`，`code=0` 成功、`code=1` 业务失败（HTTP 仍为 200）。
 - **接口路径一律以 `/api` 开头**（`@RequestMapping("/api/user")`）。新增 Controller 若漏掉该前缀，既会与前端页面路由冲突，也不会被登录拦截器保护。
 - 鉴权由 `LoginInterceptor` 完成，**只拦截 `/api/**`**，白名单仅 `/api/user/login`（不开放注册）；`Authorization` 头**直接放 JWT 原文，不带 `Bearer ` 前缀**。
-- 权限控制：`PermissionChecker.require("user:view")` 等校验当前用户启用角色合并后的权限标识，无权限抛 `ForbiddenException` → HTTP 403 + `Result` JSON。人员管理与角色权限查询需 `user:view`、变更需 `user:edit`。
+- 权限控制：`PermissionChecker.require("user:view")` 等校验当前用户启用角色合并后的权限标识，无权限抛 `ForbiddenException` → HTTP 403 + `Result` JSON。人员管理与角色权限查询需 `user:view`、变更需 `user:edit`；机构部门（公司/部门）查询需 `company:view`、变更需 `company:edit`。
+- 数据权限：组织为「公司 → 部门」（树形层级，`department.parent_id/ancestors`），人员归属公司 + 部门；报销按公司整体归集。`DataScopeService` 按角色 `data_scope` 合并计算可见范围（1 全部 / 2 本部门及以下 / 3 仅本人 / 4 本公司 / 5 指定公司 / 6 指定部门及以下），公司/部门详情与增删改、公司下拉、人员分页、组织树 `GET /api/dept/tree` 全部校验；其中机构部门页按公司整体口径（`scope=company`），对某公司有权限即可查看与维护该公司完整机构树层级；范围可在「权限管理 → 角色管理」中随时调整，多角色取并集。**内置 `ADMIN` 角色始终可见全部数据，不受管理员本人所属公司/部门限制**。
 - 页面托管由 `SpaResourceConfig` 负责：`classpath:/static/` 下的真实文件直接返回；非 `/api` 且无扩展名的路径回退 `index.html`（Vue Router history 模式）；未实现的 `/api/**` 保持 404，不会被回退成 HTML。
 - 密码为 MD5 摘要（`MD5Util`），字段预留 64 位以便后续换 BCrypt。
 - 字典不落库，全部由 `com.expense.dict` 下的枚举导出，`GET /api/dict/all` 一次下发。
@@ -222,16 +225,17 @@ cd ocr
 | 模块 | 接口 | 状态 |
 | --- | --- | --- |
 | 用户认证 | `/api/user/login`、`/api/user/me` | ✅ 已实现并对接 |
-| 人员管理 | `/api/user/page`、`POST /api/user`、`PUT /api/user/{id}`、`PUT /api/user/{id}/status|password|roles`、`DELETE /api/user/{id}` | ✅ 已实现并对接 |
+| 人员管理 | `/api/user/page`（受数据权限约束）、`/api/user/options`（负责人下拉，按数据权限过滤）、`/api/dept/tree`、`POST /api/user`、`PUT /api/user/{id}`、`PUT /api/user/{id}/status|password|roles`、`DELETE /api/user/{id}` | ✅ 已实现并对接（左侧公司/部门组织树 + 右侧人员表格，点击节点筛选，部门含下级） |
 | 角色管理 | `/api/role/list`、`POST/PUT/DELETE /api/role` | ✅ 已实现并对接（菜单「角色管理」） |
-| 角色权限 | `/api/role/{id}/permissions`、`/api/permission/list`、`/api/dept/options` | ✅ 已实现并对接（菜单「角色权限」仅配置权限） |
+| 角色权限 | `/api/role/{id}/permissions`、`/api/permission/list`、`/api/company/options`、`/api/dept/options`、`/api/dept/tree` | ✅ 已实现并对接（角色管理可配置数据范围与指定公司/部门） |
+| 机构部门 | `/api/company/page|options|{id}`、`POST/PUT/DELETE /api/company`、`/api/dept/tree`、`/api/dept/{id}`、`POST/PUT/DELETE /api/dept` | ✅ 已实现并对接（菜单「机构部门」，左侧机构树 + 右侧表单，维护公司/部门并可增删改查；报销表单归属公司） |
 | 数据字典 | `/api/dict/all`、`/api/dict/{name}` | ✅ 已实现并对接 |
 | 报销单 | `/api/claim/**` | ⏳ 前端契约就绪（`src/api/claim.js`） |
 | 审批中心 | `/api/approval/**` | ⏳ 前端契约就绪 |
 | 发票与 OCR | `/api/invoice/**` | ⏳ 前端契约就绪 |
-| 项目 / 费用标准 / 规则 | `/api/project`、`/api/standard`、`/api/rule` | ⏳ 前端契约就绪 |
+| 费用标准 / 规则 | `/api/standard`、`/api/rule` | ⏳ 前端契约就绪 |
 
-已实测通过的链路（端口取 3000 验证可配置性，库 `expense` 含 19 张表）：
+已实测通过的链路（端口取 3000 验证可配置性，库 `expense` 含 20 张表）：
 
 - `POST /api/user/login`（form-urlencoded，`admin/123456`）→ 200 返回 JWT；密码错误 → `{"code":1,"message":"密码错误"}`
 - 无 `Authorization` 头访问 `/api/dict/all` → HTTP 401
@@ -245,7 +249,7 @@ cd ocr
 - 静态资源 `/assets/*.js` 返回 200，缺失文件返回 404
 - 未实现接口 `/api/claim/page` 携带令牌 → `404 application/json`（未回退成 HTML）
 
-未实现模块的前端处理：路由、菜单、筛选条、表格、分页骨架均已就绪，接口返回 404 时降级为空态说明而非弹错误框；发票池、项目费用、费用标准、规则引擎由 `views/Placeholder.vue` 承载并列出规划接口与数据表。接口实现后替换组件即可，路由与菜单无需改动。
+未实现模块的前端处理：路由、菜单、筛选条、表格、分页骨架均已就绪，接口返回 404 时降级为空态说明而非弹错误框；发票池、费用标准、规则引擎由 `views/Placeholder.vue` 承载并列出规划接口与数据表。接口实现后替换组件即可，路由与菜单无需改动。
 
 ---
 

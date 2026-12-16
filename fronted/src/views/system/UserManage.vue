@@ -13,17 +13,37 @@
       </el-button>
     </header>
 
-    <section class="panel">
-      <div class="toolbar">
-        <el-input
-          v-model.trim="query.keyword"
-          placeholder="账号 / 姓名 / 手机号 / 工号"
-          clearable
-          style="width: 230px"
-          @keyup.enter="handleSearch"
-        />
+    <div class="scope-bar">
+      <el-icon><Lock /></el-icon>
+      <span>
+        当前账号：<strong>{{ profile.companyName || '-' }}</strong> /
+        <strong>{{ profile.deptName || '-' }}</strong>
+      </span>
+      <el-divider direction="vertical" />
+      <span>
+        数据范围：<strong>{{ profile.dataScopeDesc || '未配置' }}</strong>
+      </span>
+      <span v-if="isAdmin" class="text-small text-muted">
+        （管理员可访问全部公司、部门及人员数据）
+      </span>
+    </div>
 
-        <el-select v-model="query.roleId" placeholder="角色" clearable style="width: 150px">
+    <div class="org-layout">
+      <aside class="panel org-aside">
+        <OrgTree ref="orgTreeRef" :nodes="orgTree" @select="handleOrgSelect" />
+      </aside>
+
+      <section class="panel org-main">
+        <div class="toolbar">
+          <el-input
+            v-model.trim="query.keyword"
+            placeholder="账号 / 姓名 / 手机号 / 工号"
+            clearable
+            style="width: 230px"
+            @keyup.enter="handleSearch"
+          />
+
+          <el-select v-model="query.roleId" placeholder="角色" clearable style="width: 150px">
           <el-option
             v-for="item in roles"
             :key="item.id"
@@ -43,6 +63,13 @@
         </div>
       </div>
 
+      <div v-if="selectedOrg" class="current-node">
+        当前节点：<strong>{{ selectedOrg.name }}</strong>
+        <span class="text-muted text-small">
+          （{{ selectedOrg.type === 'company' ? '公司' : '部门' }}，含下级部门）
+        </span>
+      </div>
+
       <el-table
         v-loading="loading"
         :data="rows"
@@ -60,6 +87,10 @@
 
         <el-table-column prop="employeeNo" label="工号" width="100">
           <template #default="{ row }">{{ row.employeeNo || '-' }}</template>
+        </el-table-column>
+
+        <el-table-column prop="companyName" label="所属公司" width="170" show-overflow-tooltip>
+          <template #default="{ row }">{{ row.companyName || '未分配' }}</template>
         </el-table-column>
 
         <el-table-column prop="deptName" label="部门" width="130">
@@ -150,7 +181,8 @@
           @current-change="loadUsers"
         />
       </div>
-    </section>
+      </section>
+    </div>
 
     <!-- 新建 / 编辑人员 -->
     <el-dialog
@@ -199,10 +231,32 @@
           </el-col>
 
           <el-col :span="12">
-            <el-form-item label="所属部门" prop="deptId">
-              <el-select v-model="form.deptId" placeholder="请选择部门" style="width: 100%">
+            <el-form-item label="所属公司" prop="companyId">
+              <el-select
+                v-model="form.companyId"
+                placeholder="请选择公司"
+                style="width: 100%"
+                @change="handleFormCompanyChange"
+              >
                 <el-option
-                  v-for="item in depts"
+                  v-for="item in companies"
+                  :key="item.id"
+                  :label="item.companyName"
+                  :value="item.id"
+                />
+              </el-select>
+            </el-form-item>
+          </el-col>
+          <el-col :span="12">
+            <el-form-item label="所属部门" prop="deptId">
+              <el-select
+                v-model="form.deptId"
+                :placeholder="form.companyId ? '请选择部门' : '请先选择公司'"
+                :disabled="!form.companyId"
+                style="width: 100%"
+              >
+                <el-option
+                  v-for="item in formDepts"
                   :key="item.id"
                   :label="item.deptName"
                   :value="item.id"
@@ -308,8 +362,9 @@
 <script setup>
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Plus, RefreshLeft, Search } from '@element-plus/icons-vue'
+import { Lock, Plus, RefreshLeft, Search } from '@element-plus/icons-vue'
 
+import OrgTree from '@/components/OrgTree.vue'
 import {
   assignUserRoles,
   createUser,
@@ -319,7 +374,7 @@ import {
   updateUser,
   updateUserStatus
 } from '@/api/user'
-import { listDeptOptions, listRoles } from '@/api/system'
+import { getOrgTree, listCompanyOptions, listDeptOptions, listRoles } from '@/api/system'
 import { showError } from '@/api/request'
 import { useDictStore } from '@/stores/dict'
 import { useUserStore } from '@/stores/user'
@@ -330,20 +385,28 @@ const userStore = useUserStore()
 
 /** 新建/编辑、分配角色、启停用等写操作统一要求 user:edit */
 const canEdit = computed(() => userStore.hasPermission('user:edit'))
+const profile = computed(() => userStore.profile || {})
+const isAdmin = computed(() => userStore.isAdmin)
 
 const loading = ref(false)
 const saving = ref(false)
 const rows = ref([])
 const total = ref(0)
 const roles = ref([])
+const companies = ref([])
 const depts = ref([])
+const orgTree = ref([])
+const selectedOrg = ref(null)
+const orgTreeRef = ref(null)
 
 const query = reactive({
   pageNum: 1,
   pageSize: 10,
   keyword: '',
   status: null,
-  roleId: null
+  roleId: null,
+  companyId: null,
+  deptId: null
 })
 
 const isSelf = (row) => row.id === userStore.userId
@@ -356,7 +419,9 @@ async function loadUsers() {
       pageSize: query.pageSize,
       keyword: query.keyword || undefined,
       status: query.status ?? undefined,
-      roleId: query.roleId ?? undefined
+      roleId: query.roleId ?? undefined,
+      companyId: query.companyId ?? undefined,
+      deptId: query.deptId ?? undefined
     })
     rows.value = page?.records ?? []
     total.value = Number(page?.total ?? 0)
@@ -369,13 +434,28 @@ async function loadUsers() {
   }
 }
 
+async function loadOrgTree() {
+  try {
+    const tree = await getOrgTree()
+    orgTree.value = Array.isArray(tree) ? tree : []
+  } catch (error) {
+    orgTree.value = []
+    showError(error, '组织树加载失败')
+  }
+}
+
 async function loadOptions() {
   try {
-    const [roleList, deptList] = await Promise.all([listRoles(), listDeptOptions()])
+    const [roleList, deptList, companyList] = await Promise.all([
+      listRoles(),
+      listDeptOptions(),
+      listCompanyOptions()
+    ])
     roles.value = Array.isArray(roleList) ? roleList : []
     depts.value = Array.isArray(deptList) ? deptList : []
+    companies.value = Array.isArray(companyList) ? companyList : []
   } catch (error) {
-    showError(error, '角色/部门选项加载失败')
+    showError(error, '角色/公司/部门选项加载失败')
   }
 }
 
@@ -384,10 +464,22 @@ function handleSearch() {
   loadUsers()
 }
 
+/** 点击左侧组织树：公司节点筛公司，部门节点筛部门（含下级） */
+function handleOrgSelect(node) {
+  selectedOrg.value = node
+  query.companyId = node?.type === 'company' ? node.id : null
+  query.deptId = node?.type === 'dept' ? node.id : null
+  handleSearch()
+}
+
 function handleReset() {
   query.keyword = ''
   query.status = null
   query.roleId = null
+  query.companyId = null
+  query.deptId = null
+  selectedOrg.value = null
+  orgTreeRef.value?.clearCurrent()
   handleSearch()
 }
 
@@ -403,6 +495,7 @@ const emptyForm = () => ({
   password: '',
   realName: '',
   employeeNo: '',
+  companyId: null,
   deptId: null,
   position: '',
   jobLevel: '',
@@ -414,6 +507,17 @@ const emptyForm = () => ({
 })
 
 const form = reactive(emptyForm())
+
+/** 表单部门随所选公司联动 */
+const formDepts = computed(() =>
+  depts.value.filter((item) => item.companyId === form.companyId)
+)
+
+function handleFormCompanyChange() {
+  if (form.deptId && !formDepts.value.some((item) => item.id === form.deptId)) {
+    form.deptId = null
+  }
+}
 
 const rules = {
   username: [
@@ -444,17 +548,27 @@ function resetForm() {
 function openCreate() {
   isEdit.value = false
   resetForm()
+  // 若左侧选中了组织节点，默认带入人员的所属公司/部门
+  const org = selectedOrg.value
+  if (org?.type === 'dept') {
+    form.companyId = org.companyId ?? null
+    form.deptId = org.id
+  } else if (org?.type === 'company') {
+    form.companyId = org.id
+  }
   formVisible.value = true
 }
 
 function openEdit(row) {
   isEdit.value = true
   resetForm()
+  const currentDept = depts.value.find((item) => item.id === row.deptId)
   Object.assign(form, {
     id: row.id,
     username: row.username,
     realName: row.realName || '',
     employeeNo: row.employeeNo || '',
+    companyId: currentDept?.companyId ?? row.companyId ?? null,
     deptId: row.deptId || null,
     position: row.position || '',
     jobLevel: row.jobLevel || '',
@@ -618,6 +732,7 @@ async function handleDelete(row) {
 }
 
 onMounted(() => {
+  loadOrgTree()
   loadOptions()
   loadUsers()
 })
@@ -669,6 +784,61 @@ onMounted(() => {
   display: flex;
   flex-direction: column;
   gap: 10px;
+}
+
+.scope-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 16px;
+  background: var(--app-primary-light);
+  border: 1px solid #d6e0ff;
+  border-radius: var(--app-radius);
+  font-size: 13px;
+  color: var(--app-text-secondary);
+}
+
+.scope-bar strong {
+  color: var(--app-text);
+  font-weight: 600;
+}
+
+.org-layout {
+  display: flex;
+  align-items: flex-start;
+  gap: 16px;
+}
+
+.org-aside {
+  flex: 0 0 240px;
+  width: 240px;
+  overflow: hidden;
+}
+
+.org-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.org-main.panel {
+  margin-top: 0;
+}
+
+.current-node {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 10px 20px;
+  border-bottom: 1px solid var(--app-border);
+  font-size: 13px;
+  color: var(--app-text-secondary);
+  background: #fafbfe;
+}
+
+.current-node strong {
+  color: var(--app-text);
+  font-weight: 600;
 }
 
 .user-manage :deep(.el-table) {

@@ -18,7 +18,6 @@ public final class DictRegistry {
     static {
         register(CommonDict.class);
         register(OrgDict.class);
-        register(ProjectDict.class);
         register(ClaimDict.class);
         register(InvoiceDict.class);
         register(RuleDict.class);

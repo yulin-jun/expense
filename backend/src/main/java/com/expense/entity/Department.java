@@ -23,6 +23,9 @@ public class Department extends BaseEntity {
     /** 部门名称 */
     private String deptName;
 
+    /** 所属公司ID */
+    private Integer companyId;
+
     /** 上级部门ID，0表示顶级 */
     private Integer parentId;
 

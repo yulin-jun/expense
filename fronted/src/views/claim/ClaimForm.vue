@@ -55,20 +55,19 @@
             </el-col>
 
             <el-col :span="12">
-              <el-form-item label="归属项目">
+              <el-form-item label="归属公司" prop="companyId">
                 <el-select
-                  v-model="form.projectId"
-                  placeholder="非项目费用可不选"
-                  clearable
+                  v-model="form.companyId"
+                  placeholder="请选择归属公司"
                   filterable
-                  :loading="projectLoading"
-                  :no-data-text="projectNoDataText"
+                  :loading="companyLoading"
+                  :no-data-text="companyNoDataText"
                   style="width: 100%"
                 >
                   <el-option
-                    v-for="item in projectOptions"
+                    v-for="item in companyOptions"
                     :key="item.id"
-                    :label="`${item.projectCode} ${item.projectName}`"
+                    :label="item.companyName"
                     :value="item.id"
                   />
                 </el-select>
@@ -238,7 +237,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { ArrowLeft, Plus, Upload } from '@element-plus/icons-vue'
 
 import { createClaim, getClaim, updateClaim } from '@/api/claim'
-import { listProjectOptions } from '@/api/base'
+import { listCompanyOptions } from '@/api/system'
 import { showError } from '@/api/request'
 import { useDictStore } from '@/stores/dict'
 import { useUserStore } from '@/stores/user'
@@ -252,9 +251,9 @@ const userStore = useUserStore()
 
 const formRef = ref(null)
 const saving = ref('')
-const projectLoading = ref(false)
-const projectOptions = ref([])
-const projectNoDataText = ref('加载中…')
+const companyLoading = ref(false)
+const companyOptions = ref([])
+const companyNoDataText = ref('加载中…')
 
 const claimId = computed(() => (route.params.id ? Number(route.params.id) : null))
 const isEdit = computed(() => Boolean(claimId.value))
@@ -278,7 +277,7 @@ const form = reactive({
   status: 0,
   title: '',
   claimType: 1,
-  projectId: null,
+  companyId: null,
   reason: '',
   items: [createEmptyItem()]
 })
@@ -288,7 +287,8 @@ const rules = {
     { required: true, message: '请填写报销事由', trigger: 'blur' },
     { min: 4, max: 128, message: '报销事由长度为 4 ~ 128 个字符', trigger: 'blur' }
   ],
-  claimType: [{ required: true, message: '请选择报销类型', trigger: 'change' }]
+  claimType: [{ required: true, message: '请选择报销类型', trigger: 'change' }],
+  companyId: [{ required: true, message: '请选择归属公司', trigger: 'change' }]
 }
 
 const totalAmount = computed(() => sumAmount(form.items, (row) => row.amount))
@@ -310,17 +310,24 @@ function goBack() {
   router.push('/claim')
 }
 
-async function loadProjects() {
-  projectLoading.value = true
+async function loadCompanies() {
+  companyLoading.value = true
   try {
-    const list = await listProjectOptions()
-    projectOptions.value = Array.isArray(list) ? list : []
-    projectNoDataText.value = '暂无可选项目'
+    const list = await listCompanyOptions()
+    companyOptions.value = Array.isArray(list) ? list : []
+    companyNoDataText.value = '暂无可选公司'
+    // 新建报销默认归属当前账号所在公司
+    if (!isEdit.value && !form.companyId) {
+      const ownCompanyId = userStore.profile?.companyId
+      if (ownCompanyId && companyOptions.value.some((item) => item.id === ownCompanyId)) {
+        form.companyId = ownCompanyId
+      }
+    }
   } catch {
-    projectOptions.value = []
-    projectNoDataText.value = '项目接口待接入'
+    companyOptions.value = []
+    companyNoDataText.value = '公司接口待接入'
   } finally {
-    projectLoading.value = false
+    companyLoading.value = false
   }
 }
 
@@ -333,7 +340,7 @@ async function loadClaim(id) {
       status: data.status,
       title: data.title,
       claimType: data.claimType,
-      projectId: data.projectId || null,
+      companyId: data.companyId || null,
       reason: data.reason || '',
       items: (data.items || []).map((item, idx) => ({ ...createEmptyItem(idx + 1), ...item }))
     })
@@ -366,7 +373,7 @@ function buildPayload() {
   return {
     title: form.title,
     claimType: form.claimType,
-    projectId: form.projectId || 0,
+    companyId: form.companyId || 0,
     reason: form.reason,
     totalAmount,
     items: form.items.map((row, idx) => ({
@@ -419,7 +426,7 @@ async function handleSave(mode) {
 }
 
 onMounted(() => {
-  loadProjects()
+  loadCompanies()
   if (claimId.value) loadClaim(claimId.value)
 })
 </script>

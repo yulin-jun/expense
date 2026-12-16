@@ -5,6 +5,7 @@ import com.expense.dto.PageResult;
 import com.expense.dto.PasswordRequest;
 import com.expense.dto.RoleAssignRequest;
 import com.expense.dto.StatusRequest;
+import com.expense.dto.UserOption;
 import com.expense.dto.UserQuery;
 import com.expense.dto.UserSaveRequest;
 import com.expense.dto.UserVo;
@@ -22,6 +23,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -79,6 +81,12 @@ public class UserController {
     @GetMapping("/me")
     public Result<MeVo> me() {
         return Result.success(userService.profile(ThreadLocalUtil.getCurrentUserId()));
+    }
+
+    /** 人员下拉（部门负责人选择）：登录即可访问，按当前用户数据权限过滤 */
+    @GetMapping("/options")
+    public Result<List<UserOption>> options() {
+        return Result.success(userService.listOptions());
     }
 
     /* ---------------------------- 人员管理 ---------------------------- */

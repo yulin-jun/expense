@@ -13,4 +13,8 @@ public class UserQuery {
     private Integer status;
     /** 按角色筛选 */
     private Integer roleId;
+    /** 按所属公司筛选 */
+    private Integer companyId;
+    /** 按所属部门筛选 */
+    private Integer deptId;
 }
