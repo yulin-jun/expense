@@ -152,19 +152,16 @@ temp/
 # 八、项目专用
 # --------------------------------------------------------------------------
 
-# 【OCR 模块】当前整体排除：含 18MB 模型权重与 Python 虚拟环境，不宜入库。
- !/ocr/
- /ocr/.venv/
- /ocr/models/
+# 【OCR 模块】源码、模型权重与样例发票均已入库；仅排除本地 Python 虚拟环境
+/ocr/.venv/
+/ocr/__pycache__/
 
-# 【发票文件】上传的发票原件、OCR 识别产物等运行期文件，不入库。
+# 【发票文件】运行期上传的发票原件（含 OCR 产物），不入库。
 # 上传目录由 application.yml 的 expense.upload-dir 配置（默认 ./uploads/invoices），
 # 相对启动工作目录：从仓库根目录启动落在 /uploads，从 backend 启动落在 /backend/uploads
 /uploads/
 /backend/uploads/
 **/uploads/invoices/
-# OCR 样例发票（pdf/png）与识别结果 JSON，仅本地调试用
-/ocr/samples/
 
 # 【助手工作区】WorkBuddy 的会话记忆与本地状态，不入库
 .workbuddy/
