@@ -70,13 +70,11 @@ const routes = [
       {
         path: 'invoice',
         name: 'InvoicePool',
-        component: () => import('@/views/Placeholder.vue'),
+        component: () => import('@/views/invoice/InvoicePool.vue'),
         meta: {
           title: '发票池',
           icon: 'Tickets',
-          module: 'invoice',
-          desc: '发票集中管理与 OCR 识别结果查看，供报销单引用并做重复报销校验。',
-          tables: ['invoice', 'invoice_item', 'ocr_record']
+          permission: 'invoice:view'
         }
       },
       {
@@ -204,6 +202,21 @@ router.beforeEach(async (to) => {
 
 router.afterEach((to) => {
   document.title = to.meta.title ? `${to.meta.title} · ${APP_TITLE}` : APP_TITLE
+})
+
+// 重新构建后旧页面持有的 chunk 文件名已不存在，动态导入失败时整页刷新获取最新入口
+router.onError((error, to) => {
+  const message = String(error?.message || error)
+  const chunkFailed = /Failed to fetch dynamically imported module|Importing a module script failed|error loading dynamically imported module/i.test(
+    message
+  )
+  if (!chunkFailed) return
+
+  const last = Number(sessionStorage.getItem('chunk_reload_at') || 0)
+  // 10 秒内只重试一次，避免资源确实缺失时循环刷新
+  if (Date.now() - last < 10000) return
+  sessionStorage.setItem('chunk_reload_at', String(Date.now()))
+  window.location.assign(to?.fullPath || window.location.pathname)
 })
 
 export default router

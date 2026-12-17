@@ -58,6 +58,14 @@ export function submitClaim(id) {
 }
 
 /**
+ * 撤回提交：待机审(1) / 待审批(3) -> 草稿(0)，撤回后可修改并重新提交
+ * @param {number} id
+ */
+export function withdrawClaim(id) {
+  return request.post(`/claim/${id}/withdraw`)
+}
+
+/**
  * 作废（任何非支付态 -> 已作废 8）
  * @param {number} id
  * @param {string} [reason]

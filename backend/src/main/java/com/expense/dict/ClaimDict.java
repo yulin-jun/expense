@@ -64,9 +64,9 @@ public final class ClaimDict {
         private final Integer code;
         private final String label;
 
-        /** 报销人是否可编辑/删除：仅草稿与被驳回的单据 */
+        /** 报销人是否可编辑/删除：草稿、机审拦截（修改后重提）与审批驳回 */
         public boolean isEditable() {
-            return this == DRAFT || this == REJECTED;
+            return this == DRAFT || this == AUDIT_BLOCKED || this == REJECTED;
         }
 
         /** 流程是否已终结：已支付/已作废不可再流转 */
@@ -77,6 +77,11 @@ public final class ClaimDict {
         /** 是否处于审批环节（对应待办任务的有效状态） */
         public boolean inApproval() {
             return this == PENDING_APPROVAL || this == APPROVING;
+        }
+
+        /** 审批开始前是否可撤回（待机审 / 待审批） */
+        public boolean canWithdraw() {
+            return this == PENDING_AUDIT || this == PENDING_APPROVAL;
         }
 
         /** 是否可执行规则引擎机审 */

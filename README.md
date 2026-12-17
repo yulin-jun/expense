@@ -230,10 +230,10 @@ cd ocr
 | 角色权限 | `/api/role/{id}/permissions`、`/api/permission/list`、`/api/company/options`、`/api/dept/options`、`/api/dept/tree` | ✅ 已实现并对接（角色管理可配置数据范围与指定公司/部门） |
 | 机构部门 | `/api/company/page|options|{id}`、`POST/PUT/DELETE /api/company`、`/api/dept/tree`、`/api/dept/{id}`、`POST/PUT/DELETE /api/dept` | ✅ 已实现并对接（菜单「机构部门」，左侧机构树 + 右侧表单，维护公司/部门并可增删改查；报销表单归属公司） |
 | 数据字典 | `/api/dict/all`、`/api/dict/{name}` | ✅ 已实现并对接 |
-| 报销单 | `/api/claim/**` | ⏳ 前端契约就绪（`src/api/claim.js`） |
-| 审批中心 | `/api/approval/**` | ⏳ 前端契约就绪 |
-| 发票与 OCR | `/api/invoice/**` | ⏳ 前端契约就绪 |
-| 费用标准 / 规则 | `/api/standard`、`/api/rule` | ⏳ 前端契约就绪 |
+| 报销单 | `/api/claim/page`、`/api/claim/{id}`、`POST/PUT/DELETE /api/claim`、`POST /api/claim/{id}/submit|withdraw|void`、`GET /api/claim/{id}/audit` | ✅ 已实现并对接（增删改查、提交机审、撤回修改、作废、机审明细） |
+| 审批中心 | `/api/approval/**` | ⏳ 暂缓（审批流程暂不开放，详情页轨迹静默忽略） |
+| 发票与 OCR | `/api/invoice/page`、`/api/invoice/{id}`、`POST /api/invoice/ocr`、`GET /api/invoice/ocr/{ocrId}`、`PUT /api/invoice/{id}|{id}/verify`、`DELETE /api/invoice/{id}`、`GET /api/invoice/duplicate-check` | ✅ 已实现并对接（发票池、OCR 上传识别、人工校对与核验、重复报销校验） |
+| 费用标准 / 规则 | `/api/standard`、`/api/rule` | ⏳ 前端契约就绪（规则引擎已内置 R001~R004 用于发票审核） |
 
 已实测通过的链路（端口取 3000 验证可配置性，库 `expense` 含 20 张表）：
 
@@ -247,9 +247,16 @@ cd ocr
 - 原 `POST /api/user/register` 已移除（访问返回 405）
 - 页面路由 `/`、`/login`、`/claim/12`、`/approval/todo`、`/system/users`、`/system/roles` 等均返回 `200 text/html`（由 index.html 回退）
 - 静态资源 `/assets/*.js` 返回 200，缺失文件返回 404
-- 未实现接口 `/api/claim/page` 携带令牌 → `404 application/json`（未回退成 HTML）
+- 未实现接口（如 `/api/approval/todo/page`）携带令牌 → `404 application/json`（未回退成 HTML）
 
-未实现模块的前端处理：路由、菜单、筛选条、表格、分页骨架均已就绪，接口返回 404 时降级为空态说明而非弹错误框；发票池、费用标准、规则引擎由 `views/Placeholder.vue` 承载并列出规划接口与数据表。接口实现后替换组件即可，路由与菜单无需改动。
+未实现模块的前端处理：路由、菜单、筛选条、表格、分页骨架均已就绪，接口返回 404 时降级为空态说明而非弹错误框；费用标准、规则引擎等仍由 `views/Placeholder.vue` 承载。审批流程暂缓，报销单提交后仅执行机审（状态 3 待审批即止）。
+
+报销单与发票接口实测链路（临时端口 3100 + mock OCR 8001）：
+
+- 报销单：空分页 → 新建草稿 → 详情/修改 → 提交机审通过（状态 3）→ 重复提交拒绝 → 已提交后修改拒绝 → 作废（状态 8）→ 状态/类型/日期筛选命中
+- 发票：上传识别成功（发票号/日期/购销方/金额税额/明细行入库）→ 详情 → 核验通过/不通过 → 人工校对 → 票面字段更新 → 列表筛选 → 重复文件上传拒绝 → 发票号查重
+- 发票与报销单联动：明细关联发票后 `invoice.useFlag=1`、`claimId` 关联；发票合计与明细合计不一致时提交触发 R002 机审拦截（状态 2）；已使用发票不可核验/删除；作废或删除后发票释放回未使用
+- 机审规则：R001 重复报销（拦截）、R002 金额一致性（拦截）、R003 识别置信度（警告）、R004 开票时限 90 天（警告）；命中明细写入 `rule_execute_log`，可在单据统计中查看
 
 ---
 
@@ -291,11 +298,23 @@ location /api/ {
 
 ### OCR
 
+首次部署需创建虚拟环境并安装依赖（国内网络建议加清华镜像，否则 pip 直连 PyPI 易失败）：
+
+```bash
+cd ocr
+python -m venv .venv
+.venv\Scripts\python.exe -m pip install -r requirements.txt -i https://pypi.tuna.tsinghua.edu.cn/simple
+```
+
 以独立进程常驻（建议注册为系统服务，避免每次调用重复加载模型）：
 
 ```bash
 .venv\Scripts\python.exe -m uvicorn ocr_server:app --host 127.0.0.1 --port 8001
 ```
+
+或直接双击 `ocr\start_ocr_server.bat`。启动后访问 `GET http://127.0.0.1:8001/health` 返回 `{"ok":true,...}` 即就绪。
+
+> 依赖注意：`paddleocr 2.7.3` 要求 `opencv-contrib-python<=4.6.0.66`（已锁定在 `requirements.txt`，不可升到 4.10）；`paddlepaddle` 需用 2.6.2（3.x 在 Windows CPU 的 oneDNN 不兼容），`numpy` 需 `<2`。
 
 ### 端口一览
 
@@ -313,9 +332,8 @@ location /api/ {
 
 | 级别 | 问题 | 说明 |
 | --- | --- | --- |
-| 🟠 高 | 后端仅有 `UserController`、`DictController` | 报销单是业务主干，建议优先实现 `ClaimController` |
-| 🟠 高 | 缺少全局异常处理 | 未捕获异常直接 500 抛栈，前端拿不到可读文案 |
+| 🟠 高 | 审批流程暂未实现 | `ClaimController` 提交后停在状态 3（待审批），`/api/approval/**` 与 `approval_record` / `flow_node` 待后续开发 |
 | 🟡 中 | OCR 模块被 `.gitignore` 整体排除 | 含 18 MB 模型权重，如需源码入库，按 `.gitignore` 第八节注释切换为「源码入库、模型排除」 |
-| 🟡 中 | 后端尚未调用 OCR 服务 | 待 `InvoiceController` 与 `ocr_record` 落地后对接 `8001` |
 | 🟡 中 | 单端口模式下前端改动需重新构建 | 后端托管的是 `npm run build` 的产物，不是源码；日常开发请用 5318 热更新 |
-| 🟢 低 | 四个前端模块仍为占位页 | 接口就绪后替换 `Placeholder.vue` |
+| 🟡 中 | 发票 OCR 依赖独立服务 | 后端通过 `expense.ocr.base-url`（默认 `http://127.0.0.1:8001`）调用，OCR 未启动时会降级为识别失败入库（`ocrStatus=3`）供人工补录 |
+| 🟢 低 | 费用标准与规则管理页面仍为占位页 | `/api/standard`、`/api/rule` 待实现后替换 `Placeholder.vue` |

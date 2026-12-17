@@ -8,7 +8,12 @@
           <span class="amount">{{ formatAmount(totalAmount) }}</span>
         </p>
       </div>
-      <el-button type="primary" :icon="Plus" @click="router.push('/claim/create')">
+      <el-button
+        v-if="userStore.hasPermission('claim:add')"
+        type="primary"
+        :icon="Plus"
+        @click="router.push('/claim/create')"
+      >
         新建报销单
       </el-button>
     </header>
@@ -140,11 +145,11 @@
           </template>
         </el-table-column>
 
-        <el-table-column label="操作" width="170" align="center" fixed="right">
+        <el-table-column label="操作" width="230" align="center" fixed="right">
           <template #default="{ row }">
             <el-button link type="primary" size="small" @click="openDetail(row)">详情</el-button>
             <el-button
-              v-if="isClaimEditable(row.status)"
+              v-if="isClaimEditable(row.status) && userStore.hasPermission('claim:edit')"
               link
               type="primary"
               size="small"
@@ -153,7 +158,7 @@
               编辑
             </el-button>
             <el-button
-              v-if="row.status === 0"
+              v-if="row.status === 0 && canSubmit"
               link
               type="success"
               size="small"
@@ -162,9 +167,27 @@
               提交
             </el-button>
             <el-button
-              v-if="!isClaimFinished(row.status)"
+              v-if="isClaimWithdrawable(row.status) && canSubmit"
+              link
+              type="warning"
+              size="small"
+              @click="handleWithdraw(row)"
+            >
+              撤回
+            </el-button>
+            <el-button
+              v-if="isClaimEditable(row.status) && userStore.hasPermission('claim:delete')"
               link
               type="danger"
+              size="small"
+              @click="handleDelete(row)"
+            >
+              删除
+            </el-button>
+            <el-button
+              v-if="!isClaimFinished(row.status) && canVoid"
+              link
+              type="warning"
               size="small"
               @click="handleVoid(row)"
             >
@@ -173,18 +196,6 @@
           </template>
         </el-table-column>
       </el-table>
-
-      <!-- 接口未就绪时的说明，避免用户误以为系统故障 -->
-      <div v-if="!apiReady" class="empty-block">
-        <el-empty :image-size="90" description="报销单接口尚未接入">
-          <template #description>
-            <p class="empty-title">报销单接口尚未接入</p>
-            <p class="text-small text-muted">
-              页面已按 <code>GET /claim/page</code> 契约完成交互，后端提供 ClaimController 后即可展示数据
-            </p>
-          </template>
-        </el-empty>
-      </div>
 
       <div class="pagination-bar">
         <el-pagination
@@ -208,17 +219,31 @@ import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus, RefreshLeft, Search } from '@element-plus/icons-vue'
 
-import { deleteClaim, pageClaims, submitClaim, voidClaim } from '@/api/claim'
+import { deleteClaim, pageClaims, submitClaim, voidClaim, withdrawClaim } from '@/api/claim'
 import { showError } from '@/api/request'
 import { useDictStore } from '@/stores/dict'
+import { useUserStore } from '@/stores/user'
 import { formatAmount, formatDate, formatNumber, sumAmount } from '@/utils/format'
-import { auditResultType, claimStatusType, isClaimEditable, isClaimFinished, riskLevelType } from '@/utils/status'
+import {
+  auditResultType,
+  claimStatusType,
+  isClaimEditable,
+  isClaimFinished,
+  isClaimWithdrawable,
+  riskLevelType
+} from '@/utils/status'
 
 const router = useRouter()
 const dictStore = useDictStore()
+const userStore = useUserStore()
+const canSubmit = computed(
+  () => userStore.hasPermission('claim:edit') || userStore.hasPermission('claim:add')
+)
+const canVoid = computed(
+  () => userStore.hasPermission('claim:edit') || userStore.hasPermission('claim:delete')
+)
 
 const loading = ref(false)
-const apiReady = ref(true)
 const rows = ref([])
 const total = ref(0)
 const dateRange = ref([])
@@ -245,13 +270,10 @@ async function loadClaims() {
     const page = await pageClaims(params)
     rows.value = page?.records ?? []
     total.value = Number(page?.total ?? 0)
-    apiReady.value = true
   } catch (error) {
     rows.value = []
     total.value = 0
-    // 404 视为「后端未实现」，用页面内的静态说明替代错误弹窗，避免每次进入都弹提示
-    apiReady.value = error?.status !== 404
-    if (apiReady.value) showError(error, '报销单列表加载失败')
+    showError(error, '报销单列表加载失败')
   } finally {
     loading.value = false
   }
@@ -291,6 +313,46 @@ async function handleSubmit(row) {
     loadClaims()
   } catch (error) {
     showError(error, '提交失败')
+  }
+}
+
+async function handleWithdraw(row) {
+  try {
+    await ElMessageBox.confirm(
+      `撤回后「${row.claimNo}」将回到草稿状态，可修改明细并重新提交机审，确认撤回？`,
+      '撤回报销单',
+      { type: 'warning', confirmButtonText: '撤回', cancelButtonText: '取消' }
+    )
+  } catch {
+    return
+  }
+
+  try {
+    await withdrawClaim(row.id)
+    ElMessage.success('已撤回为草稿，可继续修改')
+    loadClaims()
+  } catch (error) {
+    showError(error, '撤回失败')
+  }
+}
+
+async function handleDelete(row) {
+  try {
+    await ElMessageBox.confirm(
+      `删除后明细与关联发票将被释放，确认删除「${row.claimNo}」？`,
+      '删除报销单',
+      { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' }
+    )
+  } catch {
+    return
+  }
+
+  try {
+    await deleteClaim(row.id)
+    ElMessage.success('已删除')
+    loadClaims()
+  } catch (error) {
+    showError(error, '删除失败')
   }
 }
 

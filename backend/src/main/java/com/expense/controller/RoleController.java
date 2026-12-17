@@ -6,6 +6,8 @@ import com.expense.entity.Result;
 import com.expense.entity.Role;
 import com.expense.security.PermissionChecker;
 import com.expense.service.RoleService;
+import org.apache.commons.logging.Log;
+import org.apache.commons.logging.LogFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.web.bind.annotation.*;
 
@@ -21,6 +23,8 @@ import java.util.Map;
 @RequestMapping("/api/role")
 public class RoleController {
 
+    private static final Log log = LogFactory.getLog(RoleController.class);
+
     @Autowired
     private RoleService roleService;
     @Autowired
@@ -30,7 +34,9 @@ public class RoleController {
     @GetMapping("/list")
     public Result<List<Role>> list() {
         permissionChecker.require("user:view");
-        return Result.success(roleService.listAll());
+        List<Role> roles = roleService.listAll();
+        log.info("查询角色列表：返回 " + roles.size() + " 个角色");
+        return Result.success(roles);
     }
 
     /** 新建角色 */
@@ -38,6 +44,8 @@ public class RoleController {
     public Result<Map<String, Object>> create(@RequestBody RoleSaveRequest req) {
         permissionChecker.require("user:edit");
         Role role = roleService.create(req);
+        log.info("新建角色：id=" + role.getId() + "，roleName=" + role.getRoleName()
+                + "，dataScope=" + role.getDataScope());
         Map<String, Object> data = new HashMap<>();
         data.put("id", role.getId());
         return Result.success(data);
@@ -48,6 +56,8 @@ public class RoleController {
     public Result<Void> update(@PathVariable Integer id, @RequestBody RoleSaveRequest req) {
         permissionChecker.require("user:edit");
         roleService.update(id, req);
+        log.info("修改角色：id=" + id + "，roleName=" + req.getRoleName()
+                + "，dataScope=" + req.getDataScope() + "，status=" + req.getStatus());
         return Result.success();
     }
 
@@ -56,6 +66,7 @@ public class RoleController {
     public Result<Void> delete(@PathVariable Integer id) {
         permissionChecker.require("user:edit");
         roleService.delete(id);
+        log.info("删除角色：id=" + id);
         return Result.success();
     }
 
@@ -63,7 +74,9 @@ public class RoleController {
     @GetMapping("/{id}/permissions")
     public Result<List<Integer>> permissions(@PathVariable Integer id) {
         permissionChecker.require("user:view");
-        return Result.success(roleService.permIds(id));
+        List<Integer> permIds = roleService.permIds(id);
+        log.info("查询角色权限：roleId=" + id + "，已授权 " + (permIds == null ? 0 : permIds.size()) + " 项");
+        return Result.success(permIds);
     }
 
     /** 修改角色权限（全量覆盖） */
@@ -71,6 +84,7 @@ public class RoleController {
     public Result<Void> updatePermissions(@PathVariable Integer id, @RequestBody RolePermissionRequest req) {
         permissionChecker.require("user:edit");
         roleService.updatePermissions(id, req.getPermIds());
+        log.info("修改角色权限：roleId=" + id + "，授权 " + (req.getPermIds() == null ? 0 : req.getPermIds().size()) + " 项");
         return Result.success();
     }
 }

@@ -56,11 +56,14 @@ export const riskLevelType = (code) => pick(RISK_LEVEL_TYPE, code)
 export const ocrStatusType = (code) => pick(OCR_STATUS_TYPE, code)
 export const verifyStatusType = (code) => pick(VERIFY_STATUS_TYPE, code)
 
-/** 单据是否可编辑：仅草稿(0)与已驳回(6) */
-export const isClaimEditable = (status) => status === 0 || status === 6
+/** 单据是否可编辑：草稿(0)、机审拦截(2)与审批驳回(6)，修改后回到草稿重新提交 */
+export const isClaimEditable = (status) => status === 0 || status === 2 || status === 6
 
 /** 单据是否已终结：已支付(7)/已作废(8) */
 export const isClaimFinished = (status) => status === 7 || status === 8
+
+/** 审批开始前（待机审 1 / 待审批 3）可撤回修改 */
+export const isClaimWithdrawable = (status) => status === 1 || status === 3
 
 /**
  * 字典文案快捷获取（脱离组件上下文使用 store 的封装）

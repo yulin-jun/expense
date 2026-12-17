@@ -80,13 +80,19 @@ public class UserController {
     /** 当前登录人资料、角色与权限集合（前端菜单与按钮权限依据） */
     @GetMapping("/me")
     public Result<MeVo> me() {
-        return Result.success(userService.profile(ThreadLocalUtil.getCurrentUserId()));
+        MeVo me = userService.profile(ThreadLocalUtil.getCurrentUserId());
+        log.info("查询当前登录人资料：userId=" + me.getId() + "，username=" + me.getUsername()
+                + "，角色 " + (me.getRoles() == null ? 0 : me.getRoles().size())
+                + " 个，权限 " + (me.getPermissions() == null ? 0 : me.getPermissions().size()) + " 项");
+        return Result.success(me);
     }
 
     /** 人员下拉（部门负责人选择）：登录即可访问，按当前用户数据权限过滤 */
     @GetMapping("/options")
     public Result<List<UserOption>> options() {
-        return Result.success(userService.listOptions());
+        List<UserOption> list = userService.listOptions();
+        log.info("查询人员下拉选项：返回 " + list.size() + " 人");
+        return Result.success(list);
     }
 
     /* ---------------------------- 人员管理 ---------------------------- */
@@ -95,7 +101,11 @@ public class UserController {
     @GetMapping("/page")
     public Result<PageResult<UserVo>> page(UserQuery query) {
         permissionChecker.require("user:view");
-        return Result.success(userService.page(query));
+        PageResult<UserVo> page = userService.page(query);
+        log.info("查询人员分页：pageNum=" + query.getPageNum() + "，pageSize=" + query.getPageSize()
+                + "，keyword=" + query.getKeyword() + "，status=" + query.getStatus()
+                + "，返回 total=" + page.getTotal() + "，本页 " + listSize(page.getRecords()) + " 条");
+        return Result.success(page);
     }
 
     /** 新建人员 */
@@ -103,6 +113,7 @@ public class UserController {
     public Result<Map<String, Object>> create(@RequestBody UserSaveRequest req) {
         permissionChecker.require("user:edit");
         User user = userService.create(req);
+        log.info("新建人员：id=" + user.getId() + "，username=" + user.getUsername());
         Map<String, Object> data = new HashMap<>();
         data.put("id", user.getId());
         return Result.success(data);
@@ -113,6 +124,7 @@ public class UserController {
     public Result<Void> update(@PathVariable Integer id, @RequestBody UserSaveRequest req) {
         permissionChecker.require("user:edit");
         userService.update(id, req);
+        log.info("修改人员资料：id=" + id + "，username=" + req.getUsername());
         return Result.success();
     }
 
@@ -121,6 +133,7 @@ public class UserController {
     public Result<Void> updateStatus(@PathVariable Integer id, @RequestBody StatusRequest req) {
         permissionChecker.require("user:edit");
         userService.updateStatus(id, req.getStatus());
+        log.info("修改人员状态：id=" + id + "，status=" + req.getStatus());
         return Result.success();
     }
 
@@ -129,6 +142,7 @@ public class UserController {
     public Result<Void> resetPassword(@PathVariable Integer id, @RequestBody PasswordRequest req) {
         permissionChecker.require("user:edit");
         userService.resetPassword(id, req.getPassword());
+        log.info("重置人员密码：id=" + id);
         return Result.success();
     }
 
@@ -137,6 +151,7 @@ public class UserController {
     public Result<Void> delete(@PathVariable Integer id) {
         permissionChecker.require("user:edit");
         userService.delete(id);
+        log.info("删除人员：id=" + id);
         return Result.success();
     }
 
@@ -145,6 +160,11 @@ public class UserController {
     public Result<Void> assignRoles(@PathVariable Integer id, @RequestBody RoleAssignRequest req) {
         permissionChecker.require("user:edit");
         userService.assignRoles(id, req.getRoleIds());
+        log.info("分配人员角色：id=" + id + "，角色数=" + listSize(req.getRoleIds()));
         return Result.success();
+    }
+
+    private static int listSize(List<?> list) {
+        return list == null ? 0 : list.size();
     }
 }
