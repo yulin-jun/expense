@@ -26,6 +26,15 @@ spring:
     encoding:
       charset: UTF-8
       force: true
+    multipart:
+      max-file-size: 10MB
+      max-request-size: 12MB
+
+# 发票 OCR 服务地址与上传文件存储目录
+expense:
+  ocr:
+    base-url: http://127.0.0.1:8001
+  upload-dir: ./uploads/invoices
 
 mybatis:
   configuration:

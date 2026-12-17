@@ -60,7 +60,7 @@
         </div>
 
         <div class="topbar-right">
-          <el-tooltip content="新建报销单" placement="bottom">
+          <el-tooltip v-if="userStore.hasPermission('claim:add')" content="新建报销单" placement="bottom">
             <el-button type="primary" :icon="Plus" @click="router.push('/claim/create')">
               新建报销
             </el-button>

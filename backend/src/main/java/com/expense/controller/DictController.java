@@ -3,6 +3,8 @@ package com.expense.controller;
 import com.expense.dict.DictOption;
 import com.expense.dict.DictRegistry;
 import com.expense.entity.Result;
+import org.apache.commons.logging.Log;
+import org.apache.commons.logging.LogFactory;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -20,10 +22,15 @@ import java.util.Map;
 @RequestMapping("/api/dict")
 public class DictController {
 
+    private static final Log log = LogFactory.getLog(DictController.class);
+
     /** 全部字典：{ "ClaimStatus": [{"code":0,"label":"草稿"}, ...], ... } */
     @GetMapping("/all")
     public Result<Map<String, List<DictOption>>> all() {
-        return Result.success(DictRegistry.all());
+        Map<String, List<DictOption>> dicts = DictRegistry.all();
+        int itemCount = dicts.values().stream().mapToInt(list -> list == null ? 0 : list.size()).sum();
+        log.info("查询全部字典：返回 " + dicts.size() + " 组，共 " + itemCount + " 项");
+        return Result.success(dicts);
     }
 
     /** 单个字典，如 /dict/ClaimStatus */
@@ -31,8 +38,10 @@ public class DictController {
     public Result<List<DictOption>> one(@PathVariable("name") String name) {
         List<DictOption> items = DictRegistry.list(name);
         if (items == null) {
+            log.warn("查询字典失败：字典不存在，name=" + name);
             return Result.error("字典不存在：" + name);
         }
+        log.info("查询字典：" + name + "，返回 " + items.size() + " 项");
         return Result.success(items);
     }
 }

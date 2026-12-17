@@ -9,6 +9,8 @@ import com.expense.entity.Company;
 import com.expense.entity.Result;
 import com.expense.security.PermissionChecker;
 import com.expense.service.CompanyService;
+import org.apache.commons.logging.Log;
+import org.apache.commons.logging.LogFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -22,7 +24,6 @@ import org.springframework.web.bind.annotation.RestController;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 
 /**
  * 公司维护（机构部门-公司节点）：报销按公司整体归集，查询与维护受角色数据范围约束。
@@ -31,6 +32,8 @@ import java.util.Objects;
 @RestController
 @RequestMapping("/api/company")
 public class CompanyController {
+
+    private static final Log log = LogFactory.getLog(CompanyController.class);
 
     @Autowired
     private CompanyService companyService;
@@ -41,20 +44,29 @@ public class CompanyController {
     @GetMapping("/page")
     public Result<PageResult<CompanyVo>> page(CompanyQuery query) {
         permissionChecker.require("company:view");
-        return Result.success(companyService.page(query));
+        PageResult<CompanyVo> page = companyService.page(query);
+        log.info("查询公司分页：pageNum=" + query.getPageNum() + "，pageSize=" + query.getPageSize()
+                + "，keyword=" + query.getKeyword() + "，status=" + query.getStatus()
+                + "，返回 total=" + page.getTotal() + "，本页 " + listSize(page.getRecords()) + " 条");
+        return Result.success(page);
     }
 
     /** 公司下拉选项（按数据权限过滤，供报销单、人员与筛选使用） */
     @GetMapping("/options")
     public Result<List<CompanyOption>> options() {
-        return Result.success(companyService.listOptions());
+        List<CompanyOption> list = companyService.listOptions();
+        log.info("查询公司下拉选项：返回 " + list.size() + " 家公司");
+        return Result.success(list);
     }
 
     /** 公司详情 */
     @GetMapping("/{id}")
     public Result<CompanyVo> detail(@PathVariable Integer id) {
         permissionChecker.require("company:view");
-        return Result.success(companyService.detail(id));
+        CompanyVo vo = companyService.detail(id);
+        log.info("查询公司详情：id=" + id + "，companyName=" + vo.getCompanyName()
+                + "，status=" + vo.getStatus());
+        return Result.success(vo);
     }
 
     /** 新建公司 */
@@ -62,6 +74,7 @@ public class CompanyController {
     public Result<Map<String, Object>> create(@RequestBody CompanySaveRequest req) {
         permissionChecker.require("company:edit");
         Company company = companyService.create(req);
+        log.info("新建公司：id=" + company.getId() + "，companyName=" + company.getCompanyName());
         Map<String, Object> data = new HashMap<>();
         data.put("id", company.getId());
         return Result.success(data);
@@ -72,6 +85,7 @@ public class CompanyController {
     public Result<Void> update(@PathVariable Integer id, @RequestBody CompanySaveRequest req) {
         permissionChecker.require("company:edit");
         companyService.update(id, req);
+        log.info("修改公司：id=" + id + "，companyName=" + req.getCompanyName() + "，status=" + req.getStatus());
         return Result.success();
     }
 
@@ -80,6 +94,11 @@ public class CompanyController {
     public Result<Void> delete(@PathVariable Integer id) {
         permissionChecker.require("company:edit");
         companyService.delete(id);
+        log.info("删除公司：id=" + id);
         return Result.success();
+    }
+
+    private static int listSize(List<?> list) {
+        return list == null ? 0 : list.size();
     }
 }

@@ -13,6 +13,23 @@
       </el-tag>
     </header>
 
+    <input
+      ref="invoiceFileRef"
+      type="file"
+      accept=".jpg,.jpeg,.png,.bmp,.webp,.tif,.tiff,.pdf,.ofd"
+      style="display: none"
+      @change="handleInvoiceFileChange"
+    />
+
+    <el-alert
+      v-if="isEdit && (form.status === 2 || form.status === 6)"
+      :title="form.auditSummary || (form.status === 2 ? '该报销单已被机审拦截，请修改后重新提交' : '该报销单已被审批驳回，请修改后重新提交')"
+      :type="form.status === 2 ? 'error' : 'warning'"
+      :closable="false"
+      show-icon
+      description="修改保存后单据回到草稿状态，可重新提交机审"
+    />
+
     <el-form
       ref="formRef"
       :model="form"
@@ -102,9 +119,17 @@
           <div class="flex-between mb-16">
             <span class="panel-title">费用明细</span>
             <div class="flex" style="gap: 8px">
-              <el-tooltip content="发票识别接口就绪后将支持上传自动填充票面字段" placement="top">
-                <el-button :icon="Upload" disabled>上传发票</el-button>
-              </el-tooltip>
+              <el-button
+                v-if="canUploadInvoice"
+                :icon="Upload"
+                :loading="invoiceUploading"
+                @click="pickInvoiceFile"
+              >
+                上传发票
+              </el-button>
+              <el-button v-if="canUseInvoicePool" :icon="Tickets" @click="openInvoicePicker">
+                选择发票
+              </el-button>
               <el-button type="primary" plain :icon="Plus" @click="addItem">添加明细</el-button>
             </div>
           </div>
@@ -188,6 +213,24 @@
               </template>
             </el-table-column>
 
+            <el-table-column label="关联发票" width="170">
+              <template #default="{ row }">
+                <template v-if="row.invoiceNo">
+                  <span>{{ row.invoiceNo }}</span>
+                  <el-button
+                    link
+                    type="danger"
+                    size="small"
+                    style="margin-left: 6px"
+                    @click="unlinkInvoice(row)"
+                  >
+                    解绑
+                  </el-button>
+                </template>
+                <span v-else class="text-muted">无票</span>
+              </template>
+            </el-table-column>
+
             <el-table-column label="操作" width="70" align="center">
               <template #default="{ $index }">
                 <el-button link type="danger" size="small" @click="removeItem($index)">
@@ -223,10 +266,56 @@
           :loading="saving === 'submit'"
           @click="handleSave('submit')"
         >
-          保存并提交审批
+          保存并提交机审
         </el-button>
       </div>
     </el-form>
+
+    <!-- 从发票池选择 -->
+    <el-dialog v-model="invoicePickerVisible" title="从发票池选择发票" width="780px" destroy-on-close>
+      <div class="flex-between mb-16">
+        <span class="text-small text-muted">仅展示未使用且 OCR 识别成功的发票</span>
+        <el-button size="small" :loading="invoicePickerLoading" @click="loadInvoiceOptions">
+          刷新
+        </el-button>
+      </div>
+      <el-table
+        v-loading="invoicePickerLoading"
+        :data="invoiceOptions"
+        border
+        size="small"
+        highlight-current-row
+        max-height="360"
+        empty-text="暂无可选发票"
+        :header-cell-style="{ background: '#f8fafd', color: '#5b667a', fontWeight: '600' }"
+        @current-change="onPickInvoice"
+      >
+        <el-table-column prop="invoiceNo" label="发票号码" width="190" />
+        <el-table-column label="类型" width="140">
+          <template #default="{ row }">{{ dictStore.label('InvoiceType', row.invoiceType) }}</template>
+        </el-table-column>
+        <el-table-column label="开票日期" width="110" align="center">
+          <template #default="{ row }">{{ formatDate(row.invoiceDate) }}</template>
+        </el-table-column>
+        <el-table-column prop="sellerName" label="销售方" min-width="180" show-overflow-tooltip />
+        <el-table-column label="价税合计" width="110" align="right">
+          <template #default="{ row }">{{ formatAmount(row.totalAmount) }}</template>
+        </el-table-column>
+        <el-table-column label="核验" width="90" align="center">
+          <template #default="{ row }">
+            <el-tag :type="verifyStatusType(row.verifyStatus)" size="small" effect="plain">
+              {{ dictStore.label('VerifyStatus', row.verifyStatus) }}
+            </el-tag>
+          </template>
+        </el-table-column>
+      </el-table>
+      <template #footer>
+        <el-button @click="invoicePickerVisible = false">取消</el-button>
+        <el-button type="primary" :disabled="!pickedInvoice" @click="confirmPickInvoice">
+          添加所选发票
+        </el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -234,15 +323,16 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { ArrowLeft, Plus, Upload } from '@element-plus/icons-vue'
+import { ArrowLeft, Plus, Tickets, Upload } from '@element-plus/icons-vue'
 
-import { createClaim, getClaim, updateClaim } from '@/api/claim'
+import { createClaim, getClaim, submitClaim, updateClaim } from '@/api/claim'
+import { getInvoice, pageInvoices, uploadInvoice } from '@/api/invoice'
 import { listCompanyOptions } from '@/api/system'
 import { showError } from '@/api/request'
 import { useDictStore } from '@/stores/dict'
 import { useUserStore } from '@/stores/user'
-import { formatAmount, sumAmount } from '@/utils/format'
-import { claimStatusType } from '@/utils/status'
+import { formatAmount, formatDate, sumAmount } from '@/utils/format'
+import { claimStatusType, isClaimEditable, verifyStatusType } from '@/utils/status'
 
 const route = useRoute()
 const router = useRouter()
@@ -254,6 +344,16 @@ const saving = ref('')
 const companyLoading = ref(false)
 const companyOptions = ref([])
 const companyNoDataText = ref('加载中…')
+
+const invoiceFileRef = ref(null)
+const invoiceUploading = ref(false)
+const invoicePickerVisible = ref(false)
+const invoicePickerLoading = ref(false)
+const invoiceOptions = ref([])
+const pickedInvoice = ref(null)
+
+const canUploadInvoice = computed(() => userStore.hasPermission('invoice:upload'))
+const canUseInvoicePool = computed(() => userStore.hasPermission('invoice:view'))
 
 const claimId = computed(() => (route.params.id ? Number(route.params.id) : null))
 const isEdit = computed(() => Boolean(claimId.value))
@@ -279,6 +379,7 @@ const form = reactive({
   claimType: 1,
   companyId: null,
   reason: '',
+  auditSummary: '',
   items: [createEmptyItem()]
 })
 
@@ -308,6 +409,143 @@ function removeItem(index) {
 
 function goBack() {
   router.push('/claim')
+}
+
+/* ------------------------------ 发票关联 ------------------------------ */
+
+function pickInvoiceFile() {
+  invoiceFileRef.value?.click()
+}
+
+function unlinkInvoice(row) {
+  row.invoiceId = 0
+  row.invoiceNo = ''
+}
+
+/** 按发票货物名称 / 发票类型粗略推断费用类型 */
+function guessExpenseType(inv) {
+  const text = `${(inv.items || []).map((item) => item.goodsName || '').join(' ')} ${inv.sellerName || ''}`
+  if (/住宿|酒店|宾馆/.test(text)) return 1
+  if (/餐饮|餐费|食品/.test(text)) return 4
+  if (/办公|耗材|文具|打印/.test(text)) return 5
+  if (/通讯|话费|宽带|电信/.test(text)) return 7
+  if (/出租|打车|滴滴|市内/.test(text)) return 3
+  if (/交通|铁路|航空|客票|行程|高铁|火车/.test(text)) return 2
+  if (inv.invoiceType === 4 || inv.invoiceType === 6) return 2
+  if (inv.invoiceType === 5) return 3
+  return 1
+}
+
+function buildInvoiceDescription(inv) {
+  const names = (inv.items || [])
+    .map((item) => item.goodsName)
+    .filter(Boolean)
+    .join('、')
+  return (names || inv.sellerName || '').slice(0, 255)
+}
+
+function appendInvoiceItem(inv) {
+  if (!inv || !inv.id) return false
+  if (form.items.some((row) => Number(row.invoiceId) === Number(inv.id))) {
+    ElMessage.warning('该发票已在费用明细中，请勿重复关联')
+    return false
+  }
+  const item = createEmptyItem(form.items.length + 1)
+  item.expenseType = guessExpenseType(inv)
+  item.occurDate = inv.invoiceDate || ''
+  item.amount = Number(inv.totalAmount) || 0
+  item.taxAmount = Number(inv.taxAmount) || 0
+  item.description = buildInvoiceDescription(inv)
+  item.invoiceId = inv.id
+  item.invoiceNo = inv.invoiceNo || ''
+
+  const first = form.items[0]
+  const firstIsEmpty =
+    form.items.length === 1 &&
+    !Number(first.invoiceId) &&
+    !Number(first.amount) &&
+    !first.description &&
+    !first.occurDate &&
+    !first.city
+  if (firstIsEmpty) {
+    form.items[0] = item
+  } else {
+    form.items.push(item)
+  }
+  form.items.forEach((row, idx) => {
+    row.itemNo = idx + 1
+  })
+  return true
+}
+
+async function handleInvoiceFileChange(event) {
+  const file = event.target?.files?.[0]
+  event.target.value = ''
+  if (!file) return
+  if (file.size > 10 * 1024 * 1024) {
+    ElMessage.warning('发票文件不能超过 10MB')
+    return
+  }
+  invoiceUploading.value = true
+  try {
+    const result = await uploadInvoice(file)
+    if (result?.status === 2) {
+      const inv = {
+        id: result.invoiceId,
+        invoiceNo: result.invoiceNo,
+        invoiceDate: result.invoiceDate,
+        totalAmount: result.totalAmount,
+        taxAmount: result.taxAmount,
+        sellerName: result.sellerName,
+        items: result.items || []
+      }
+      if (appendInvoiceItem(inv)) {
+        ElMessage.success('发票识别成功，已自动填充费用明细')
+      }
+    } else {
+      ElMessage.warning(result?.message || '发票识别失败，请到发票池补录票面信息后再选择')
+    }
+  } catch (error) {
+    showError(error, '发票上传失败')
+  } finally {
+    invoiceUploading.value = false
+  }
+}
+
+async function openInvoicePicker() {
+  invoicePickerVisible.value = true
+  pickedInvoice.value = null
+  await loadInvoiceOptions()
+}
+
+async function loadInvoiceOptions() {
+  invoicePickerLoading.value = true
+  try {
+    const page = await pageInvoices({ pageNum: 1, pageSize: 100, useFlag: 0, ocrStatus: 2 })
+    invoiceOptions.value = (page?.records || []).filter((row) => row.invoiceNo)
+  } catch (error) {
+    invoiceOptions.value = []
+    showError(error, '可选用发票加载失败')
+  } finally {
+    invoicePickerLoading.value = false
+  }
+}
+
+function onPickInvoice(row) {
+  pickedInvoice.value = row || null
+}
+
+async function confirmPickInvoice() {
+  if (!pickedInvoice.value) return
+  try {
+    const detail = await getInvoice(pickedInvoice.value.id)
+    if (appendInvoiceItem(detail)) {
+      invoicePickerVisible.value = false
+      ElMessage.success('已添加发票明细')
+    }
+  } catch (error) {
+    showError(error, '发票信息加载失败')
+  }
 }
 
 async function loadCompanies() {
@@ -342,11 +580,16 @@ async function loadClaim(id) {
       claimType: data.claimType,
       companyId: data.companyId || null,
       reason: data.reason || '',
+      auditSummary: data.auditSummary || '',
       items: (data.items || []).map((item, idx) => ({ ...createEmptyItem(idx + 1), ...item }))
     })
+    // 仅草稿 / 机审拦截 / 审批驳回可编辑，其余状态引导回详情（待审批需先撤回）
+    if (!isClaimEditable(data.status)) {
+      ElMessage.warning('当前状态不可编辑，待审批状态请先撤回为草稿')
+      router.replace(`/claim/${id}`)
+    }
   } catch (error) {
-    // 后端 ClaimController 尚未提供时，编辑态无法取数，直接退回列表，避免展示半空表单
-    ElMessage.warning(error?.status === 404 ? '报销单接口尚未接入，暂时无法编辑已有单据' : error?.message)
+    ElMessage.error(error?.message || '报销单加载失败')
     router.replace('/claim')
   }
 }
@@ -375,7 +618,7 @@ function buildPayload() {
     claimType: form.claimType,
     companyId: form.companyId || 0,
     reason: form.reason,
-    totalAmount,
+    totalAmount: totalAmount.value,
     items: form.items.map((row, idx) => ({
       itemNo: idx + 1,
       expenseType: row.expenseType,
@@ -400,7 +643,7 @@ async function handleSave(mode) {
   if (mode === 'submit') {
     try {
       await ElMessageBox.confirm(
-        `共 ${form.items.length} 条明细，金额合计 ${formatAmount(totalAmount.value)}。提交后将自动机审并进入审批流程，确认提交？`,
+        `共 ${form.items.length} 条明细，金额合计 ${formatAmount(totalAmount.value)}。提交后系统将自动执行规则机审，确认提交？`,
         '提交报销单',
         { type: 'warning', confirmButtonText: '提交', cancelButtonText: '再检查一下' }
       )
@@ -416,10 +659,24 @@ async function handleSave(mode) {
       ? await updateClaim(claimId.value, payload)
       : await createClaim(payload)
 
-    ElMessage.success(mode === 'submit' ? '已提交，正在执行规则机审' : '草稿已保存')
+    if (mode === 'submit') {
+      try {
+        const result = await submitClaim(saved.id)
+        ElMessage.success(
+          result?.auditResult === 3
+            ? '已提交，机审命中规则被拦截，请查看审核结论'
+            : '已提交，机审完成'
+        )
+      } catch (error) {
+        // 草稿已保存成功，提交失败时仍跳转详情便于重试
+        showError(error, '保存成功，但提交失败')
+      }
+    } else {
+      ElMessage.success('草稿已保存')
+    }
     router.push(saved?.id ? `/claim/${saved.id}` : '/claim')
   } catch (error) {
-    showError(error, mode === 'submit' ? '提交失败' : '保存失败')
+    showError(error, '保存失败')
   } finally {
     saving.value = ''
   }

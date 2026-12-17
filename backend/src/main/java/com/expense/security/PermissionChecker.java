@@ -32,4 +32,14 @@ public class PermissionChecker {
             throw new ForbiddenException("无权限执行该操作（需要权限：" + permCode + "）");
         }
     }
+
+    /** 满足任一权限即可 */
+    public void requireAny(String... permCodes) {
+        for (String code : permCodes) {
+            if (has(code)) {
+                return;
+            }
+        }
+        throw new ForbiddenException("无权限执行该操作（需要权限：" + String.join(" 或 ", permCodes) + "）");
+    }
 }

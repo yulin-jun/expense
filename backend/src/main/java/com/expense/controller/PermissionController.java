@@ -4,6 +4,8 @@ import com.expense.entity.Permission;
 import com.expense.entity.Result;
 import com.expense.mapper.PermissionMapper;
 import com.expense.security.PermissionChecker;
+import org.apache.commons.logging.Log;
+import org.apache.commons.logging.LogFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -16,6 +18,8 @@ import java.util.List;
 @RequestMapping("/api/permission")
 public class PermissionController {
 
+    private static final Log log = LogFactory.getLog(PermissionController.class);
+
     @Autowired
     private PermissionMapper permissionMapper;
     @Autowired
@@ -24,6 +28,8 @@ public class PermissionController {
     @GetMapping("/list")
     public Result<List<Permission>> list() {
         permissionChecker.require("user:view");
-        return Result.success(permissionMapper.listAll());
+        List<Permission> list = permissionMapper.listAll();
+        log.info("查询权限清单：返回 " + list.size() + " 项");
+        return Result.success(list);
     }
 }
