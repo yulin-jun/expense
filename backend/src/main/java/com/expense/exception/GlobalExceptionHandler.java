@@ -1,6 +1,6 @@
 package com.expense.exception;
 
-import com.expense.entity.Result;
+import com.expense.entity.common.Result;
 import org.apache.commons.logging.Log;
 import org.apache.commons.logging.LogFactory;
 import org.springframework.dao.DataIntegrityViolationException;
