@@ -74,27 +74,20 @@ const meta = computed(() => route.meta || {})
 
 /** 各待接入模块的规划说明，按路由 meta.module 取用 */
 const PLANS = {
-  invoice: {
+  flow: {
     apis: [
-      'GET /invoice/page',
-      'POST /invoice/ocr（multipart 上传 + 识别）',
-      'GET /invoice/ocr/{id}',
-      'GET /invoice/duplicate-check'
+      'GET /flow/node/page',
+      'POST /flow/node',
+      'PUT /flow/node/{id}',
+      'PUT /flow/node/{id}/status',
+      'DELETE /flow/node/{id}'
     ],
-    features: ['发票上传与 OCR 识别进度', '票面字段校对与人工修正', '按发票号码查重', '被报销单引用状态追踪']
-  },
-  standard: {
-    apis: ['GET /standard/page', 'GET /standard/match'],
-    features: ['限额标准维护（四元组匹配）', '允许上浮比例配置', '生效/失效日期区间', '填单时实时限额提示']
-  },
-  rule: {
-    apis: [
-      'GET /rule/page',
-      'GET /rule/{id}',
-      'PUT /rule/{id}/status',
-      'GET /rule/log/page'
-    ],
-    features: ['规则条件表达式配置', '风险分值与拦截阈值', '规则启停', '机审执行日志追溯']
+    features: [
+      '按流程编码维护审批节点与顺序',
+      '审批人类型与取值（指定用户/角色/部门负责人/财务负责人）',
+      '节点生效条件（如 total_amount>10000）',
+      '是否允许驳回、超时提醒时长、启停'
+    ]
   }
 }
 

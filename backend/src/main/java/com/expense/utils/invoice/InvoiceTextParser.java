@@ -1,25 +1,29 @@
 package com.expense.utils.invoice;
 
 import com.expense.dto.invoice.OcrEngineResult;
-import com.expense.entity.invoice.InvoiceItem;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.text.Normalizer;
 import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * 从 OCR 文本行中提取结构化发票字段。
- * <p>面向常见增值税发票 / 电子发票版式，识别失败的字段留空，后续可在发票池人工校对。</p>
+ * 发票 OCR 文本解析：仅提取发票号码、发票类型、开票日期三个字段。
+ * <p>OCR 返回坐标时按 y 聚类成行、按 x 排序后再匹配，兼容 PDF 文本层标签与值分块的情况。</p>
  */
 public final class InvoiceTextParser {
 
-    private static final Pattern DATE_CN = Pattern.compile("(\\d{4})\\s*[年/-]\\s*(\\d{1,2})\\s*[月/-]\\s*(\\d{1,2})");
-    private static final Pattern NUMBER = Pattern.compile("^-?[0-9,]+(?:\\.\\d+)?%?$");
-    private static final BigDecimal HUNDRED = new BigDecimal("100");
+    private static final Pattern INVOICE_NO = Pattern.compile("发票号码\\s*[:：]?\\s*([0-9A-Za-z]{6,32})");
+    private static final Pattern DATE_WITH_LABEL = Pattern.compile(
+            "开票日期\\s*[:：]?\\s*([0-9]{4}\\s*[年/-]\\s*[0-9]{1,2}\\s*[月/-]\\s*[0-9]{1,2})");
+    private static final Pattern DATE_ANY = Pattern.compile(
+            "([0-9]{4}\\s*[年/-]\\s*[0-9]{1,2}\\s*[月/-]\\s*[0-9]{1,2})");
+    private static final Pattern NO_FALLBACK = Pattern.compile("(?:^|\\n|\\s)No[.:：\\s]*([A-Za-z0-9]{6,32})");
 
     private InvoiceTextParser() {
     }
@@ -28,74 +32,121 @@ public final class InvoiceTextParser {
         if (result == null) {
             return null;
         }
-        List<String> texts = new ArrayList<>();
+        List<Token> tokens = new ArrayList<>();
         List<Double> scores = new ArrayList<>();
         if (result.getLines() != null && !result.getLines().isEmpty()) {
             for (OcrEngineResult.Line line : result.getLines()) {
                 if (line == null || line.getText() == null) {
                     continue;
                 }
-                String t = line.getText().trim();
-                if (t.isEmpty()) {
+                String text = normalize(line.getText());
+                if (text.isEmpty()) {
                     continue;
                 }
-                texts.add(t);
+                tokens.add(new Token(text, toBounds(line.getBox())));
                 scores.add(line.getScore() == null ? 0.0 : line.getScore());
             }
-        } else if (result.getText() != null) {
+        }
+        if (tokens.isEmpty() && result.getText() != null) {
             for (String raw : result.getText().split("\\R")) {
-                String t = raw.trim();
-                if (!t.isEmpty()) {
-                    texts.add(t);
+                String text = normalize(raw);
+                if (!text.isEmpty()) {
+                    tokens.add(new Token(text, null));
                     scores.add(0.0);
                 }
             }
         }
-        if (texts.isEmpty()) {
+        if (tokens.isEmpty()) {
             return null;
         }
 
-        String fullText = String.join("\n", texts);
+        String fullText = String.join("\n", buildRows(tokens));
+
         ParsedInvoice invoice = new ParsedInvoice();
-        invoice.invoiceNo = matchGroup(fullText, "发票号码\\s*[:：]?\\s*([A-Za-z0-9]{6,32})");
+        invoice.invoiceNo = firstGroup(INVOICE_NO, fullText);
         if (invoice.invoiceNo == null) {
-            invoice.invoiceNo = matchGroup(fullText, "(?:^|\\n)\\s*No[.:：\\s]*([A-Za-z0-9]{6,32})");
+            invoice.invoiceNo = firstGroup(NO_FALLBACK, fullText);
         }
-        invoice.invoiceCode = orEmpty(matchGroup(fullText, "发票代码\\s*[:：]?\\s*([A-Za-z0-9]{6,20})"));
-        invoice.checkCode = orEmpty(matchGroup(fullText, "校验码\\s*[:：]?\\s*([A-Za-z0-9]{6,32})"));
-
-        String dateStr = matchGroup(fullText, "开票日期\\s*[:：]?\\s*([0-9年月日/\\-]+)");
-        LocalDate date = parseDate(dateStr);
-        if (date == null) {
-            date = parseDate(matchGroup(fullText, "(\\d{4}\\s*[年/-]\\s*\\d{1,2}\\s*[月/-]\\s*\\d{1,2})"));
+        invoice.invoiceDate = parseDate(firstGroup(DATE_WITH_LABEL, fullText));
+        if (invoice.invoiceDate == null) {
+            invoice.invoiceDate = parseDate(firstGroup(DATE_ANY, fullText));
         }
-        invoice.invoiceDate = date;
-
         invoice.invoiceType = detectType(fullText.replaceAll("\\s+", ""));
-        parseBuyerSeller(texts, invoice);
-        parseAmounts(fullText, invoice);
-        parseItems(texts, invoice);
 
         double sum = 0;
-        for (Double s : scores) {
-            sum += s;
+        for (Double score : scores) {
+            sum += score;
         }
         double avg = scores.isEmpty() ? 0 : sum / scores.size();
         invoice.confidence = BigDecimal.valueOf(avg * 100).setScale(2, RoundingMode.HALF_UP);
         return invoice;
     }
 
+    /** 按坐标还原可视文本行；无坐标时按原顺序逐行返回 */
+    private static List<String> buildRows(List<Token> tokens) {
+        List<Token> boxed = new ArrayList<>();
+        List<String> rows = new ArrayList<>();
+        for (Token token : tokens) {
+            if (token.bounds == null) {
+                rows.add(token.text);
+            } else {
+                boxed.add(token);
+            }
+        }
+        if (boxed.isEmpty()) {
+            return rows;
+        }
+        double medianHeight = boxed.stream().map(t -> t.bounds[3] - t.bounds[1]).sorted()
+                .skip(boxed.size() / 2).findFirst().orElse(20.0);
+        double tolerance = Math.max(4.0, medianHeight * 0.65);
+        boxed.sort(Comparator.comparingDouble(t -> t.centerY()));
+
+        List<List<Token>> grouped = new ArrayList<>();
+        List<Double> rowCenters = new ArrayList<>();
+        for (Token token : boxed) {
+            int target = -1;
+            for (int i = grouped.size() - 1; i >= 0; i--) {
+                if (Math.abs(token.centerY() - rowCenters.get(i)) <= tolerance) {
+                    target = i;
+                    break;
+                }
+            }
+            if (target < 0) {
+                List<Token> row = new ArrayList<>();
+                row.add(token);
+                grouped.add(row);
+                rowCenters.add(token.centerY());
+            } else {
+                List<Token> row = grouped.get(target);
+                row.add(token);
+                rowCenters.set(target, (rowCenters.get(target) * (row.size() - 1) + token.centerY()) / row.size());
+            }
+        }
+        List<String> result = new ArrayList<>();
+        for (int i = 0; i < grouped.size(); i++) {
+            List<Token> row = grouped.get(i);
+            row.sort(Comparator.comparingDouble(t -> t.bounds[0]));
+            StringBuilder sb = new StringBuilder();
+            for (Token token : row) {
+                sb.append(token.text);
+            }
+            result.add(sb.toString());
+        }
+        result.addAll(rows);
+        return result;
+    }
+
     private static Integer detectType(String compact) {
-        if (compact.contains("增值税专用发票") || (compact.contains("专用发票") && !compact.contains("普通发票"))) {
+        if (compact.contains("专用发票")) {
             return 1;
+        }
+        if (compact.contains("普通发票")) {
+            return 2;
         }
         if (compact.contains("电子发票") || compact.contains("全电发票")) {
             return 3;
         }
-        if (compact.contains("普通发票") || compact.contains("增值税普通")) {
-            return 2;
-        }
-        if (compact.contains("火车票") || compact.contains("铁路") && compact.contains("客票")) {
+        if (compact.contains("火车票") || (compact.contains("铁路") && compact.contains("客票"))) {
             return 4;
         }
         if (compact.contains("出租车")) {
@@ -107,338 +158,81 @@ public final class InvoiceTextParser {
         return 7;
     }
 
-    private static void parseBuyerSeller(List<String> texts, ParsedInvoice invoice) {
-        // 默认先出现购买方，再出现销售方
-        String section = "buyer";
-        for (String raw : texts) {
-            String compact = raw.replaceAll("\\s+", "");
-            if (compact.startsWith("购买方")) {
-                section = "buyer";
-                parseInlineName(compact, "buyer", invoice);
-                continue;
-            }
-            if (compact.startsWith("销售方")) {
-                section = "seller";
-                parseInlineName(compact, "seller", invoice);
-                continue;
-            }
-            String norm = raw.replace('：', ':').trim();
-            if (norm.startsWith("名称:") || norm.startsWith("名 称:")) {
-                String value = cleanValue(norm.substring(norm.indexOf(':') + 1), 128);
-                if ("buyer".equals(section) && isBlank(invoice.buyerName)) {
-                    invoice.buyerName = value;
-                } else if ("seller".equals(section) && isBlank(invoice.sellerName)) {
-                    invoice.sellerName = value;
-                } else if (isBlank(invoice.buyerName)) {
-                    invoice.buyerName = value;
-                } else if (isBlank(invoice.sellerName)) {
-                    invoice.sellerName = value;
-                }
-            } else if (norm.startsWith("纳税人识别号:") || norm.startsWith("统一社会信用代码:")) {
-                String value = cleanValue(norm.substring(norm.indexOf(':') + 1), 32);
-                if ("buyer".equals(section) && isBlank(invoice.buyerTaxNo)) {
-                    invoice.buyerTaxNo = value;
-                } else if ("seller".equals(section) && isBlank(invoice.sellerTaxNo)) {
-                    invoice.sellerTaxNo = value;
-                } else if (isBlank(invoice.buyerTaxNo)) {
-                    invoice.buyerTaxNo = value;
-                } else if (isBlank(invoice.sellerTaxNo)) {
-                    invoice.sellerTaxNo = value;
-                }
-            }
-        }
-    }
-
-    private static void parseInlineName(String compact, String section, ParsedInvoice invoice) {
-        int idx = compact.indexOf("名称:");
-        if (idx < 0) {
-            return;
-        }
-        String value = cleanValue(compact.substring(idx + 3), 128);
-        if (value.isEmpty()) {
-            return;
-        }
-        if ("buyer".equals(section) && isBlank(invoice.buyerName)) {
-            invoice.buyerName = value;
-        } else if ("seller".equals(section) && isBlank(invoice.sellerName)) {
-            invoice.sellerName = value;
-        }
-    }
-
-    private static void parseAmounts(String text, ParsedInvoice invoice) {
-        String total = matchGroup(text, "小写\\s*[:：]?\\s*[¥￥]?\\s*([0-9,]+(?:\\.\\d{1,2})?)");
-        if (total == null) {
-            total = matchGroup(text, "价税合计[^0-9\\n]{0,20}[¥￥]?\\s*([0-9,]+(?:\\.\\d{1,2})?)");
-        }
-        String tax = matchGroup(text, "合\\s*计\\s*税\\s*额\\s*[:：]?\\s*[¥￥]?\\s*([0-9,]+(?:\\.\\d{1,2})?)");
-        if (tax == null) {
-            tax = matchGroup(text, "税\\s*额\\s*合\\s*计\\s*[:：]?\\s*[¥￥]?\\s*([0-9,]+(?:\\.\\d{1,2})?)");
-        }
-        String withoutTax = matchGroup(text, "合\\s*计\\s*金\\s*额\\s*[:：]?\\s*[¥￥]?\\s*([0-9,]+(?:\\.\\d{1,2})?)");
-        if (withoutTax == null) {
-            withoutTax = matchGroup(text, "金\\s*额\\s*合\\s*计\\s*[:：]?\\s*[¥￥]?\\s*([0-9,]+(?:\\.\\d{1,2})?)");
-        }
-        BigDecimal totalAmt = parseMoney(total);
-        BigDecimal taxAmt = parseMoney(tax);
-        BigDecimal withoutAmt = parseMoney(withoutTax);
-        if (totalAmt == null && withoutAmt != null && taxAmt != null) {
-            totalAmt = withoutAmt.add(taxAmt);
-        }
-        if (taxAmt == null && totalAmt != null && withoutAmt != null) {
-            taxAmt = totalAmt.subtract(withoutAmt).max(BigDecimal.ZERO);
-        }
-        if (withoutAmt == null && totalAmt != null && taxAmt != null) {
-            withoutAmt = totalAmt.subtract(taxAmt).max(BigDecimal.ZERO);
-        }
-        invoice.totalAmount = totalAmt == null ? BigDecimal.ZERO : totalAmt;
-        invoice.taxAmount = taxAmt == null ? BigDecimal.ZERO : taxAmt;
-        invoice.withoutTaxAmount = withoutAmt == null ? BigDecimal.ZERO : withoutAmt;
-    }
-
-    /** 解析明细区：支持「整行多字段」或「每格一行」两种 OCR 输出 */
-    private static void parseItems(List<String> texts, ParsedInvoice invoice) {
-        int start = -1;
-        int end = texts.size();
-        for (int i = 0; i < texts.size(); i++) {
-            String compact = texts.get(i).replaceAll("\\s+", "");
-            if (start < 0 && (compact.contains("项目名称") || compact.contains("货物或应税劳务"))) {
-                start = i + 1;
-                continue;
-            }
-            if (start >= 0 && (compact.startsWith("合计") || compact.contains("价税合计"))) {
-                end = i;
-                break;
-            }
-        }
-        if (start < 0) {
-            return;
-        }
-        List<String> cells = new ArrayList<>();
-        for (int i = start; i < end; i++) {
-            String t = texts.get(i).trim();
-            if (!t.isEmpty()) {
-                cells.add(t);
-            }
-        }
-        List<InvoiceItem> items = new ArrayList<>();
-        int idx = 0;
-        while (idx < cells.size()) {
-            String cell = cells.get(idx);
-            String compact = cell.replaceAll("\\s+", "");
-            if (isTableHeader(compact) || isLabelLine(compact)) {
-                idx++;
-                continue;
-            }
-            // 整行形式
-            String[] parts = cell.split("\\s+");
-            if (parts.length >= 4 && hasCjk(parts[0]) && allNumericOrRate(parts, 1)) {
-                InvoiceItem item = buildItem(parts[0], java.util.Arrays.asList(parts).subList(1, parts.length));
-                if (item != null) {
-                    items.add(item);
-                }
-                idx++;
-                continue;
-            }
-            // 每格一行形式：文本行 + 后续数字格
-            if (hasCjk(cell) && !cell.matches(".*\\d.*")) {
-                List<String> nums = new ArrayList<>();
-                int j = idx + 1;
-                while (j < cells.size() && cells.get(j).trim().matches("[¥￥]?-?[0-9,]+(?:\\.\\d+)?%?")) {
-                    nums.add(cells.get(j).trim().replace("¥", "").replace("￥", ""));
-                    j++;
-                }
-                if (!nums.isEmpty()) {
-                    InvoiceItem item = buildItem(cell, nums);
-                    if (item != null) {
-                        items.add(item);
-                    }
-                    idx = j;
-                    continue;
-                }
-            }
-            idx++;
-        }
-        int no = 1;
-        for (InvoiceItem item : items) {
-            item.setItemNo(no++);
-        }
-        invoice.items = items;
-    }
-
-    private static InvoiceItem buildItem(String goodsName, List<String> rawNums) {
-        String name = cleanValue(goodsName, 255);
-        if (name.isEmpty()) {
-            return null;
-        }
-        List<String> nums = new ArrayList<>(rawNums);
-        BigDecimal taxRate = null;
-        if (!nums.isEmpty() && nums.get(nums.size() - 1).endsWith("%")) {
-            taxRate = parseRate(nums.remove(nums.size() - 1));
-        }
-        List<BigDecimal> values = new ArrayList<>();
-        for (String n : nums) {
-            BigDecimal v = parseMoney(n.replace("%", ""));
-            if (v == null) {
-                break;
-            }
-            values.add(v);
-        }
-        if (values.isEmpty()) {
-            return null;
-        }
-        InvoiceItem item = new InvoiceItem();
-        item.setGoodsName(name);
-        item.setSpec("");
-        item.setUnit("");
-        BigDecimal amount = BigDecimal.ZERO;
-        if (values.size() == 1) {
-            amount = values.get(0);
-        } else if (values.size() == 2) {
-            amount = values.get(0);
-            taxRate = taxRate == null ? parseRate(values.get(1).stripTrailingZeros().toPlainString()) : taxRate;
-        } else {
-            item.setQuantity(values.get(0));
-            item.setUnitPrice(values.get(1));
-            amount = values.get(2);
-            if (values.size() >= 4) {
-                item.setTaxAmount(values.get(3));
-            }
-        }
-        item.setAmount(amount);
-        if (taxRate != null) {
-            item.setTaxRate(taxRate);
-            if (item.getTaxAmount() == null) {
-                item.setTaxAmount(amount.multiply(taxRate).divide(HUNDRED, 2, RoundingMode.HALF_UP));
-            }
-        }
-        if (item.getQuantity() == null) {
-            item.setQuantity(BigDecimal.ZERO);
-        }
-        if (item.getUnitPrice() == null) {
-            item.setUnitPrice(BigDecimal.ZERO);
-        }
-        if (item.getTaxRate() == null) {
-            item.setTaxRate(BigDecimal.ZERO);
-        }
-        if (item.getTaxAmount() == null) {
-            item.setTaxAmount(BigDecimal.ZERO);
-        }
-        return item;
-    }
-
-    private static boolean isTableHeader(String compact) {
-        return compact.matches("(项目名称|货物或应税劳务.*|规格型号|单位|数量|单价|金额|税率|税额|备注)+");
-    }
-
-    private static boolean isLabelLine(String compact) {
-        return compact.startsWith("名称") || compact.startsWith("纳税人识别号") || compact.startsWith("地址")
-                || compact.startsWith("开户行") || compact.startsWith("规格型号");
-    }
-
-    private static boolean allNumericOrRate(String[] parts, int from) {
-        for (int i = from; i < parts.length; i++) {
-            if (!parts[i].matches("[¥￥]?-?[0-9,]+(?:\\.\\d+)?%?")) {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    private static boolean hasCjk(String s) {
-        for (int i = 0; i < s.length(); i++) {
-            Character.UnicodeScript script = Character.UnicodeScript.of(s.charAt(i));
-            if (script == Character.UnicodeScript.HAN) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private static BigDecimal parseMoney(String raw) {
-        if (raw == null) {
-            return null;
-        }
-        String s = raw.replace(",", "").replace("¥", "").replace("￥", "").replace("%", "").trim();
-        if (s.isEmpty()) {
-            return null;
-        }
-        try {
-            return new BigDecimal(s).setScale(2, RoundingMode.HALF_UP);
-        } catch (NumberFormatException e) {
-            return null;
-        }
-    }
-
-    private static BigDecimal parseRate(String raw) {
-        String s = raw.replace("%", "").replace(",", "").trim();
-        try {
-            return new BigDecimal(s).setScale(2, RoundingMode.HALF_UP);
-        } catch (NumberFormatException e) {
-            return BigDecimal.ZERO;
-        }
-    }
-
     private static LocalDate parseDate(String raw) {
         if (raw == null) {
             return null;
         }
-        Matcher m = DATE_CN.matcher(raw);
+        Matcher m = DATE_ANY.matcher(raw);
         if (!m.find()) {
             return null;
         }
+        String[] parts = m.group(1).split("[年月日/\\-]");
         try {
-            int y = Integer.parseInt(m.group(1));
-            int mo = Integer.parseInt(m.group(2));
-            int d = Integer.parseInt(m.group(3));
-            return LocalDate.of(y, mo, d);
+            return LocalDate.of(Integer.parseInt(parts[0].trim()),
+                    Integer.parseInt(parts[1].trim()),
+                    Integer.parseInt(parts[2].trim()));
         } catch (Exception e) {
             return null;
         }
     }
 
-    private static String matchGroup(String text, String regex) {
-        Matcher m = Pattern.compile(regex).matcher(text);
+    private static String normalize(String raw) {
+        if (raw == null) {
+            return "";
+        }
+        String text = Normalizer.normalize(raw, Normalizer.Form.NFKC).trim();
+        return text.replace('￥', '¥');
+    }
+
+    private static String firstGroup(Pattern pattern, String text) {
+        Matcher m = pattern.matcher(text);
         if (m.find()) {
-            String v = m.group(1).trim();
-            return v.isEmpty() ? null : v;
+            String value = m.group(1).trim();
+            return value.isEmpty() ? null : value;
         }
         return null;
     }
 
-    private static String orEmpty(String value) {
-        return value == null ? "" : value;
-    }
-
-    private static String cleanValue(String raw, int maxLen) {
-        if (raw == null) {
-            return "";
+    /** 将四点检测框转换为 [x0, y0, x1, y1] */
+    private static double[] toBounds(List<List<Double>> box) {
+        if (box == null || box.size() < 2) {
+            return null;
         }
-        String v = raw.trim();
-        if (v.length() > maxLen) {
-            return v.substring(0, maxLen);
+        double x0 = Double.MAX_VALUE, y0 = Double.MAX_VALUE, x1 = -Double.MAX_VALUE, y1 = -Double.MAX_VALUE;
+        for (List<Double> point : box) {
+            if (point == null || point.size() < 2 || point.get(0) == null || point.get(1) == null) {
+                continue;
+            }
+            x0 = Math.min(x0, point.get(0));
+            y0 = Math.min(y0, point.get(1));
+            x1 = Math.max(x1, point.get(0));
+            y1 = Math.max(y1, point.get(1));
         }
-        return v;
+        if (x0 > x1 || y0 > y1) {
+            return null;
+        }
+        return new double[]{x0, y0, x1, y1};
     }
 
-    private static boolean isBlank(String s) {
-        return s == null || s.trim().isEmpty();
+    private static final class Token {
+        final String text;
+        final double[] bounds;
+
+        Token(String text, double[] bounds) {
+            this.text = text;
+            this.bounds = bounds;
+        }
+
+        double centerY() {
+            return (bounds[1] + bounds[3]) / 2;
+        }
     }
 
-    /** 结构化发票识别结果 */
+    /** 结构化发票识别结果（仅三个字段） */
     public static class ParsedInvoice {
         public String invoiceNo;
-        public String invoiceCode;
         public Integer invoiceType;
         public LocalDate invoiceDate;
-        public String buyerName = "";
-        public String buyerTaxNo = "";
-        public String sellerName = "";
-        public String sellerTaxNo = "";
-        public BigDecimal totalAmount = BigDecimal.ZERO;
-        public BigDecimal taxAmount = BigDecimal.ZERO;
-        public BigDecimal withoutTaxAmount = BigDecimal.ZERO;
-        public String checkCode = "";
         public BigDecimal confidence = BigDecimal.ZERO;
-        public List<InvoiceItem> items = new ArrayList<>();
     }
 }

@@ -2,7 +2,7 @@
   <div class="approval-todo">
     <header class="page-head">
       <div>
-        <h1>审批中心</h1>
+        <h1>报销处理</h1>
         <p>待我审批的报销单与历史审批记录</p>
       </div>
       <el-button :icon="Refresh" @click="loadCurrent">刷新</el-button>
@@ -23,20 +23,6 @@
         >
           <el-option
             v-for="item in dictStore.options('ClaimType')"
-            :key="item.code"
-            :label="item.label"
-            :value="item.code"
-          />
-        </el-select>
-
-        <el-select
-          v-model="query.riskLevel"
-          placeholder="风险等级"
-          clearable
-          style="width: 140px"
-        >
-          <el-option
-            v-for="item in dictStore.options('RiskLevel')"
             :key="item.code"
             :label="item.label"
             :value="item.code"
@@ -74,14 +60,6 @@
         <el-table-column label="金额" width="130" align="right">
           <template #default="{ row }">
             <span class="amount">{{ formatNumber(row.totalAmount) }}</span>
-          </template>
-        </el-table-column>
-
-        <el-table-column label="风险" width="90" align="center">
-          <template #default="{ row }">
-            <el-tag :type="riskLevelType(row.riskLevel)" size="small" effect="plain">
-              {{ dictStore.label('RiskLevel', row.riskLevel) }}
-            </el-tag>
           </template>
         </el-table-column>
 
@@ -158,7 +136,6 @@ import { approve, pageDone, pageTodo, reject } from '@/api/approval'
 import { showError } from '@/api/request'
 import { useDictStore } from '@/stores/dict'
 import { formatDate, formatNumber } from '@/utils/format'
-import { riskLevelType } from '@/utils/status'
 
 const router = useRouter()
 const dictStore = useDictStore()
@@ -171,8 +148,7 @@ const total = ref(0)
 const query = reactive({
   pageNum: 1,
   pageSize: 10,
-  claimType: null,
-  riskLevel: null
+  claimType: null
 })
 
 const dialogVisible = ref(false)
@@ -209,7 +185,6 @@ function handleSearch() {
 
 function handleReset() {
   query.claimType = null
-  query.riskLevel = null
   handleSearch()
 }
 

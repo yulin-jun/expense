@@ -9,7 +9,7 @@
 
         <h1>基于规则引擎的<br />企业费用报销审核系统</h1>
         <p class="subtitle">
-          发票 OCR 识别 · 费用标准校验 · 规则自动机审 · 多级审批流转
+          发票 OCR 识别 · 费用标准校验 · 多级审批流转
         </p>
 
         <ul class="feature-list">

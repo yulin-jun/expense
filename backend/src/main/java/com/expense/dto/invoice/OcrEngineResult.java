@@ -18,5 +18,7 @@ public class OcrEngineResult {
         private String text;
         private Double score;
         private Integer page;
+        /** 检测框四点坐标 [[x,y],...]，用于表格列对齐解析 */
+        private List<List<Double>> box;
     }
 }

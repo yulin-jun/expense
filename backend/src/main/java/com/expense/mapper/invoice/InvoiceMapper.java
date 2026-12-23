@@ -1,9 +1,7 @@
 package com.expense.mapper.invoice;
 
-import com.expense.dto.invoice.InvoiceQuery;
-import com.expense.dto.invoice.InvoiceVo;
+import com.expense.dto.claim.ClaimRef;
 import com.expense.entity.invoice.Invoice;
-import com.expense.security.DataScopeFilter;
 import org.apache.ibatis.annotations.Insert;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Options;
@@ -14,58 +12,10 @@ import org.apache.ibatis.annotations.Update;
 import java.util.List;
 
 /**
- * 发票池 Mapper。
+ * 发票 Mapper：发票仅随报销单上传并关联，不再提供发票池分页查询。
  */
 @Mapper
 public interface InvoiceMapper {
-
-    String PAGE_COLUMNS = """
-            i.id, i.invoice_no, i.invoice_code, i.invoice_type, i.invoice_date, i.buyer_name,
-            i.seller_name, i.total_amount, i.tax_amount, i.without_tax_amount, i.check_code,
-            i.file_type, i.ocr_status, i.ocr_confidence, i.ocr_time, i.verify_status, i.verify_time,
-            i.verify_remark, i.claim_id, c.claim_no, i.uploader_id, i.use_flag, i.duplicate_flag,
-            i.remark, i.create_time
-            """;
-
-    /** 列表筛选条件：page 与 count 共用 */
-    String PAGE_WHERE = """
-            <where>
-                i.data_delete_flag = 0
-                <if test="q.invoiceNo != null and q.invoiceNo != ''">
-                    and i.invoice_no like concat('%', #{q.invoiceNo}, '%')
-                </if>
-                <if test="q.invoiceType != null">
-                    and i.invoice_type = #{q.invoiceType}
-                </if>
-                <if test="q.useFlag != null">
-                    and i.use_flag = #{q.useFlag}
-                </if>
-                <if test="q.ocrStatus != null">
-                    and i.ocr_status = #{q.ocrStatus}
-                </if>
-                <if test="q.verifyStatus != null">
-                    and i.verify_status = #{q.verifyStatus}
-                </if>
-                <!-- 数据权限：本人上传的发票，或关联报销单在可见公司/部门范围内 -->
-                <if test="f.all == false">
-                    and (
-                        i.uploader_id = #{f.userId}
-                        <if test="f.companyIds != null and f.companyIds.size() > 0">
-                            or c.company_id in
-                            <foreach collection="f.companyIds" item="cid" open="(" separator="," close=")">
-                                #{cid}
-                            </foreach>
-                        </if>
-                        <if test="f.deptIds != null and f.deptIds.size() > 0">
-                            or c.dept_id in
-                            <foreach collection="f.deptIds" item="did" open="(" separator="," close=")">
-                                #{did}
-                            </foreach>
-                        </if>
-                    )
-                </if>
-            </where>
-            """;
 
     @Insert("""
             insert into invoice(
@@ -84,12 +34,26 @@ public interface InvoiceMapper {
     @Options(useGeneratedKeys = true, keyProperty = "id")
     int insert(Invoice invoice);
 
+    /** 异步识别完成后回写识别信息与核验结果 */
+    @Update("""
+            update invoice set
+                invoice_no = #{invoiceNo}, invoice_type = #{invoiceType}, invoice_date = #{invoiceDate},
+                ocr_status = #{ocrStatus}, ocr_confidence = #{ocrConfidence}, ocr_time = #{ocrTime},
+                verify_status = #{verifyStatus}, verify_time = #{verifyTime}, verify_remark = #{verifyRemark},
+                duplicate_flag = #{duplicateFlag}, remark = #{remark}, update_time = now()
+            where id = #{id} and data_delete_flag = 0
+            """)
+    int updateOcrResult(Invoice invoice);
+
+    /** 认领待识别发票：仅关联到该报销单且待识别的发票可认领，避免重复识别 */
+    @Update("""
+            update invoice set ocr_status = 1, update_time = now()
+            where id = #{id} and claim_id = #{claimId} and ocr_status = 0 and data_delete_flag = 0
+            """)
+    int claimForRecognize(@Param("id") Integer id, @Param("claimId") Integer claimId);
+
     @Select("select * from invoice where id = #{id} and data_delete_flag = 0")
     Invoice findById(Integer id);
-
-    /** 按发票号码查询（含已删除，唯一索引占用发票号） */
-    @Select("select * from invoice where invoice_no = #{invoiceNo} limit 1")
-    Invoice findByInvoiceNo(String invoiceNo);
 
     @Select("""
             select * from invoice
@@ -99,54 +63,56 @@ public interface InvoiceMapper {
     Invoice findByFileMd5(String fileMd5);
 
     @Select("""
-            select i.*, c.claim_no
+            select * from invoice
+            where claim_id = #{claimId} and data_delete_flag = 0
+            order by id
+            """)
+    List<Invoice> selectByClaimId(Integer claimId);
+
+    /** 其他未作废报销单是否已占用该发票号码 */
+    @Select("""
+            select count(*)
             from invoice i
-            left join expense_claim c on c.id = i.claim_id and c.data_delete_flag = 0
-            where i.id = #{id} and i.data_delete_flag = 0
+            join expense_claim c on c.id = i.claim_id and c.data_delete_flag = 0
+            where i.data_delete_flag = 0 and i.invoice_no = #{invoiceNo}
+              and i.claim_id > 0 and c.status <> 8
+              and i.claim_id <> ifnull(#{excludeClaimId}, 0)
             """)
-    InvoiceVo findVoById(Integer id);
+    int countOtherActiveUsage(@Param("invoiceNo") String invoiceNo, @Param("excludeClaimId") Integer excludeClaimId);
 
-    @Update("""
-            update invoice
-            set invoice_no = #{invoiceNo},
-                invoice_code = #{invoiceCode},
-                invoice_type = #{invoiceType},
-                invoice_date = #{invoiceDate},
-                buyer_name = #{buyerName},
-                buyer_tax_no = #{buyerTaxNo},
-                seller_name = #{sellerName},
-                seller_tax_no = #{sellerTaxNo},
-                total_amount = #{totalAmount},
-                tax_amount = #{taxAmount},
-                without_tax_amount = #{withoutTaxAmount},
-                check_code = #{checkCode},
-                machine_no = #{machineNo},
-                remark = #{remark},
-                update_time = now()
-            where id = #{id} and data_delete_flag = 0
+    /** 查询已使用该发票号码的其他报销单 */
+    @Select("""
+            select c.id, c.claim_no
+            from invoice i
+            join expense_claim c on c.id = i.claim_id and c.data_delete_flag = 0
+            where i.data_delete_flag = 0 and i.invoice_no = #{invoiceNo}
+              and i.claim_id > 0 and c.status <> 8
+              and i.claim_id <> ifnull(#{excludeClaimId}, 0)
+            order by c.id
+            limit 1
             """)
-    int updateFields(Invoice invoice);
+    ClaimRef findDuplicateClaim(@Param("invoiceNo") String invoiceNo,
+                                @Param("excludeClaimId") Integer excludeClaimId);
 
-    /** 人工核验结论 */
-    @Update("""
-            update invoice
-            set verify_status = #{verifyStatus},
-                verify_remark = #{verifyRemark},
-                verify_time = now(),
-                update_time = now()
-            where id = #{id} and data_delete_flag = 0
+    /** 查询其他有效报销单已占用的发票号码（规则引擎 claim_history.invoice_no 上下文） */
+    @Select("""
+            select distinct i.invoice_no
+            from invoice i
+            join expense_claim c on c.id = i.claim_id and c.data_delete_flag = 0
+            where i.data_delete_flag = 0 and i.invoice_no is not null and i.invoice_no <> ''
+              and i.claim_id > 0 and c.status <> 8
+              and i.claim_id <> ifnull(#{excludeClaimId}, 0)
             """)
-    int updateVerify(@Param("id") Integer id, @Param("verifyStatus") Integer verifyStatus,
-                     @Param("verifyRemark") String verifyRemark);
+    List<String> selectUsedInvoiceNos(@Param("excludeClaimId") Integer excludeClaimId);
 
-    /** 关联到报销单：仅未使用、未关联的发票可占用 */
+    /** 关联到报销单：仅未占用、未作废的发票可关联 */
     @Update("""
             update invoice set claim_id = #{claimId}, use_flag = 1, update_time = now()
             where id = #{id} and data_delete_flag = 0 and claim_id = 0 and use_flag = 0
             """)
     int linkToClaim(@Param("id") Integer id, @Param("claimId") Integer claimId);
 
-    /** 取消报销单关联：修改 / 删除 / 作废时释放发票回发票池 */
+    /** 取消报销单关联：修改 / 删除 / 作废时释放发票 */
     @Update("""
             update invoice set claim_id = 0, use_flag = 0, update_time = now()
             where claim_id = #{claimId} and data_delete_flag = 0 and use_flag = 1
@@ -154,32 +120,14 @@ public interface InvoiceMapper {
     int releaseByClaimId(Integer claimId);
 
     @Update("""
+            update invoice set duplicate_flag = #{flag}, update_time = now()
+            where id = #{id} and data_delete_flag = 0
+            """)
+    int updateDuplicateFlag(@Param("id") Integer id, @Param("flag") Integer flag);
+
+    @Update("""
             update invoice set data_delete_flag = 1, update_time = now()
             where id = #{id} and data_delete_flag = 0
             """)
     int logicalDelete(Integer id);
-
-    @Select("""
-            <script>
-            select
-            """ + PAGE_COLUMNS + """
-            from invoice i
-            left join expense_claim c on c.id = i.claim_id and c.data_delete_flag = 0
-            """ + PAGE_WHERE + """
-            order by i.create_time desc, i.id desc
-            limit #{offset}, #{pageSize}
-            </script>
-            """)
-    List<InvoiceVo> page(@Param("q") InvoiceQuery query, @Param("f") DataScopeFilter filter,
-                         @Param("offset") int offset, @Param("pageSize") int pageSize);
-
-    @Select("""
-            <script>
-            select count(*)
-            from invoice i
-            left join expense_claim c on c.id = i.claim_id and c.data_delete_flag = 0
-            """ + PAGE_WHERE + """
-            </script>
-            """)
-    long count(@Param("q") InvoiceQuery query, @Param("f") DataScopeFilter filter);
 }

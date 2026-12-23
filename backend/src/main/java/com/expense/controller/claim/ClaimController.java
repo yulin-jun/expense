@@ -1,9 +1,8 @@
 package com.expense.controller.claim;
 
-import com.expense.dict.claim.ClaimDict;
-import com.expense.dto.claim.ClaimAuditVo;
 import com.expense.dto.claim.ClaimQuery;
 import com.expense.dto.claim.ClaimSaveRequest;
+import com.expense.dto.claim.ClaimSubmitVo;
 import com.expense.dto.claim.ClaimVo;
 import com.expense.dto.common.PageResult;
 import com.expense.dto.claim.VoidRequest;
@@ -11,7 +10,7 @@ import com.expense.entity.claim.ExpenseClaim;
 import com.expense.entity.common.Result;
 import com.expense.security.PermissionChecker;
 import com.expense.service.claim.ClaimService;
-import com.expense.service.claim.InvoiceAuditService;
+import com.expense.service.invoice.InvoiceService;
 import org.apache.commons.logging.Log;
 import org.apache.commons.logging.LogFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -21,7 +20,7 @@ import java.util.HashMap;
 import java.util.Map;
 
 /**
- * 报销单增删改查与提交机审。
+ * 报销单增删改查与提交审批。
  * 查询需要 claim:list / claim:view，增改需要 claim:add / claim:edit，删除需要 claim:delete；
  * 数据访问范围由角色 data_scope 决定（全部 / 部门 / 本人 / 公司）。
  */
@@ -33,6 +32,8 @@ public class ClaimController {
 
     @Autowired
     private ClaimService claimService;
+    @Autowired
+    private InvoiceService invoiceService;
     @Autowired
     private PermissionChecker permissionChecker;
 
@@ -63,12 +64,16 @@ public class ClaimController {
     public Result<Map<String, Object>> create(@RequestBody ClaimSaveRequest req) {
         permissionChecker.require("claim:add");
         ExpenseClaim claim = claimService.create(req);
+        // 报销单保存成功后，后台线程识别本次上传的发票，接口不等待识别结果
+        if (req.getInvoiceIds() != null && !req.getInvoiceIds().isEmpty()) {
+            invoiceService.triggerRecognize(claim.getId(), req.getInvoiceIds());
+        }
         log.info("新建报销单：id=" + claim.getId() + "，claimNo=" + claim.getClaimNo()
                 + "，金额=" + claim.getTotalAmount() + "，状态=" + claim.getStatus());
         return Result.success(toMeta(claim));
     }
 
-    /** 修改报销单（草稿 / 机审拦截 / 审批驳回） */
+    /** 修改报销单（草稿 / 审批驳回） */
     @PutMapping("/{id}")
     public Result<Map<String, Object>> update(@PathVariable Integer id, @RequestBody ClaimSaveRequest req) {
         permissionChecker.require("claim:edit");
@@ -87,31 +92,17 @@ public class ClaimController {
         return Result.success();
     }
 
-    /** 提交机审：执行发票合规审核并推进状态 */
+    /** 提交审批：校验发票后进入待审批 */
     @PostMapping("/{id}/submit")
-    public Result<Map<String, Object>> submit(@PathVariable Integer id) {
+    public Result<ClaimSubmitVo> submit(@PathVariable Integer id) {
         permissionChecker.requireAny("claim:edit", "claim:add");
-        InvoiceAuditService.AuditOutcome outcome = claimService.submit(id);
-        String auditDesc = "报销单提交机审：id=" + id + "，auditResult=" + outcome.getAuditResult()
-                + "，状态=" + outcome.getStatus() + "，riskLevel=" + outcome.getRiskLevel()
-                + "，riskScore=" + outcome.getRiskScore() + "，命中规则 " + outcome.getHitRuleCount()
-                + " 条，摘要：" + outcome.getAuditSummary();
-        if (ClaimDict.AuditResult.BLOCK.getCode().equals(outcome.getAuditResult())) {
-            log.warn(auditDesc);
-        } else {
-            log.info(auditDesc);
-        }
-        Map<String, Object> data = new HashMap<>();
-        data.put("status", outcome.getStatus());
-        data.put("auditResult", outcome.getAuditResult());
-        data.put("riskLevel", outcome.getRiskLevel());
-        data.put("riskScore", outcome.getRiskScore());
-        data.put("hitRuleCount", outcome.getHitRuleCount());
-        data.put("auditSummary", outcome.getAuditSummary());
-        return Result.success(data);
+        ClaimSubmitVo vo = claimService.submit(id);
+        log.info("报销单提交审批：id=" + id + "，状态=" + vo.getStatus()
+                + "，发票提示 " + recordsSize(vo.getInvoiceWarnings()) + " 条");
+        return Result.success(vo);
     }
 
-    /** 撤回提交：待机审 / 待审批 -> 草稿，撤回后可修改并重新提交 */
+    /** 撤回提交：待审批 -> 草稿，撤回后可修改并重新提交 */
     @PostMapping("/{id}/withdraw")
     public Result<Map<String, Object>> withdraw(@PathVariable Integer id) {
         permissionChecker.requireAny("claim:edit", "claim:add");
@@ -130,17 +121,6 @@ public class ClaimController {
         claimService.voidClaim(id, reason);
         log.info("作废报销单：id=" + id + "，原因=" + (reason == null || reason.isBlank() ? "未填写" : reason));
         return Result.success();
-    }
-
-    /** 机审结论与命中明细 */
-    @GetMapping("/{id}/audit")
-    public Result<ClaimAuditVo> audit(@PathVariable Integer id) {
-        permissionChecker.require("claim:view");
-        ClaimAuditVo vo = claimService.auditDetail(id);
-        log.info("查询报销单机审结论：id=" + id + "，auditResult=" + vo.getAuditResult()
-                + "，riskLevel=" + vo.getRiskLevel() + "，riskScore=" + vo.getRiskScore()
-                + "，命中规则 " + recordsSize(vo.getHits()) + " 条");
-        return Result.success(vo);
     }
 
     private static Map<String, Object> toMeta(ExpenseClaim claim) {

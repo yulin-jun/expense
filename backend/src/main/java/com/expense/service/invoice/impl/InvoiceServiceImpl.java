@@ -2,66 +2,50 @@ package com.expense.service.invoice.impl;
 
 import com.expense.dict.common.DictUtils;
 import com.expense.dict.invoice.InvoiceDict;
-import com.expense.dto.claim.ClaimRef;
-import com.expense.dto.invoice.DuplicateCheckVo;
 import com.expense.dto.invoice.InvoiceOcrVo;
-import com.expense.dto.invoice.InvoiceQuery;
-import com.expense.dto.invoice.InvoiceUpdateRequest;
-import com.expense.dto.invoice.InvoiceVerifyRequest;
-import com.expense.dto.invoice.InvoiceVo;
 import com.expense.dto.invoice.OcrEngineResult;
-import com.expense.dto.common.PageResult;
-import com.expense.entity.claim.ExpenseClaim;
 import com.expense.entity.invoice.Invoice;
-import com.expense.entity.invoice.InvoiceItem;
 import com.expense.entity.invoice.OcrRecord;
-import com.expense.exception.ForbiddenException;
-import com.expense.mapper.claim.ExpenseClaimMapper;
-import com.expense.mapper.claim.ExpenseItemMapper;
-import com.expense.mapper.invoice.InvoiceItemMapper;
 import com.expense.mapper.invoice.InvoiceMapper;
 import com.expense.mapper.invoice.OcrRecordMapper;
-import com.expense.security.DataScopeFilter;
-import com.expense.security.DataScopeService;
 import com.expense.service.invoice.InvoiceService;
 import com.expense.service.invoice.OcrClient;
-import com.expense.utils.invoice.InvoiceTextParser;
 import com.expense.utils.ThreadLocalUtil;
+import com.expense.utils.invoice.InvoiceTextParser;
 import org.apache.commons.logging.Log;
 import org.apache.commons.logging.LogFactory;
-import org.springframework.beans.BeanUtils;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.DigestUtils;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.io.IOException;
 import java.math.BigDecimal;
-import java.math.RoundingMode;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
-import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
-import java.util.regex.Pattern;
 
+/**
+ * 发票上传与异步识别：上传时只保存文件并落库（ocrStatus=待识别），
+ * 报销单保存成功后由线程池识别关联发票，完成后回写发票号码/类型/日期及核验状态。
+ */
 @Service
 public class InvoiceServiceImpl implements InvoiceService {
 
     private static final Log log = LogFactory.getLog(InvoiceServiceImpl.class);
     private static final Set<String> ALLOWED_EXT = Set.of("jpg", "jpeg", "png", "bmp", "webp", "tif", "tiff", "pdf", "ofd");
     private static final long MAX_FILE_SIZE = 10L * 1024 * 1024;
-    private static final Pattern INVOICE_NO_PATTERN = Pattern.compile("^[A-Za-z0-9]{6,32}$");
-    private static final BigDecimal MAX_AMOUNT = new BigDecimal("999999999999.99");
-    private static final BigDecimal MIN_CONFIDENCE = new BigDecimal("80");
 
     @Value("${expense.upload-dir:./uploads/invoices}")
     private String uploadDir;
@@ -69,48 +53,14 @@ public class InvoiceServiceImpl implements InvoiceService {
     @Autowired
     private InvoiceMapper invoiceMapper;
     @Autowired
-    private InvoiceItemMapper invoiceItemMapper;
-    @Autowired
     private OcrRecordMapper ocrRecordMapper;
-    @Autowired
-    private ExpenseClaimMapper expenseClaimMapper;
-    @Autowired
-    private ExpenseItemMapper expenseItemMapper;
     @Autowired
     private OcrClient ocrClient;
     @Autowired
-    private DataScopeService dataScopeService;
+    @Qualifier("invoiceOcrExecutor")
+    private ThreadPoolTaskExecutor invoiceOcrExecutor;
 
     @Override
-    public PageResult<InvoiceVo> page(InvoiceQuery query) {
-        InvoiceQuery q = query == null ? new InvoiceQuery() : query;
-        int pageNum = q.getPageNum() == null || q.getPageNum() < 1 ? 1 : q.getPageNum();
-        int pageSize = q.getPageSize() == null ? 10 : Math.min(Math.max(q.getPageSize(), 1), 100);
-        if (q.getInvoiceNo() != null) {
-            String no = q.getInvoiceNo().trim();
-            q.setInvoiceNo(no.isEmpty() ? null : no);
-        }
-        DataScopeFilter filter = dataScopeService.currentFilter();
-        long total = invoiceMapper.count(q, filter);
-        List<InvoiceVo> records = total == 0 ? new ArrayList<>()
-                : invoiceMapper.page(q, filter, (pageNum - 1) * pageSize, pageSize);
-        return new PageResult<>(total, records);
-    }
-
-    @Override
-    public InvoiceVo detail(Integer id) {
-        Invoice invoice = requireInvoice(id);
-        checkAccess(invoice);
-        InvoiceVo vo = invoiceMapper.findVoById(id);
-        if (vo == null) {
-            throw new IllegalArgumentException("发票不存在");
-        }
-        vo.setItems(invoiceItemMapper.selectByInvoiceId(id));
-        return vo;
-    }
-
-    @Override
-    @Transactional
     public InvoiceOcrVo upload(MultipartFile file) {
         if (file == null || file.isEmpty()) {
             throw new IllegalArgumentException("请选择要上传的发票文件");
@@ -130,346 +80,207 @@ public class InvoiceServiceImpl implements InvoiceService {
             throw new IllegalArgumentException("读取上传文件失败");
         }
         String md5 = DigestUtils.md5DigestAsHex(bytes);
+        // 同一文件此前上传但未关联报销单（如从草稿移除）时清理旧记录后重新识别
         Invoice sameFile = invoiceMapper.findByFileMd5(md5);
-        if (sameFile != null) {
-            // 识别失败的占位记录（未识别票号、未关联报销单）不作为重复依据，清理后允许重新上传
-            boolean staleFailed = sameFile.getOcrStatus() != null
-                    && sameFile.getOcrStatus() == InvoiceDict.OcrStatus.FAILED.getCode()
-                    && (sameFile.getInvoiceNo() == null || sameFile.getInvoiceNo().isBlank())
-                    && (sameFile.getUseFlag() == null || sameFile.getUseFlag() == InvoiceDict.UseFlag.UNUSED.getCode())
-                    && (sameFile.getClaimId() == null || sameFile.getClaimId() == 0);
-            if (staleFailed) {
-                invoiceMapper.logicalDelete(sameFile.getId());
-                deleteFileQuietly(sameFile.getFilePath());
-                log.info("清理识别失败的发票占位记录后重新上传：id=" + sameFile.getId());
-            } else {
-                throw new IllegalArgumentException("该发票文件已上传（发票号码："
-                        + (sameFile.getInvoiceNo() == null || sameFile.getInvoiceNo().isBlank() ? "未识别" : sameFile.getInvoiceNo())
-                        + "），请勿重复上传");
-            }
+        if (sameFile != null
+                && (sameFile.getClaimId() == null || sameFile.getClaimId() == 0)
+                && (sameFile.getUseFlag() == null || sameFile.getUseFlag() == 0)) {
+            invoiceMapper.logicalDelete(sameFile.getId());
+            deleteFileQuietly(sameFile.getFilePath());
         }
 
         String savedPath = storeFile(bytes, ext);
         Integer fileType = fileTypeOf(ext);
         Integer uploaderId = ThreadLocalUtil.getCurrentUserId();
 
-        long start = System.currentTimeMillis();
-        OcrEngineResult engineResult = null;
-        String ocrError = null;
-        try {
-            engineResult = ocrClient.recognize(bytes, originalName);
-        } catch (Exception e) {
-            ocrError = "OCR 服务调用失败：" + rootMessage(e);
-            log.warn("OCR 服务调用失败，发票先按识别失败入库：" + ocrError);
-        }
-        int costMs = (int) Math.min(Integer.MAX_VALUE, System.currentTimeMillis() - start);
-
-        InvoiceTextParser.ParsedInvoice parsed = engineResult == null ? null : InvoiceTextParser.parse(engineResult);
-        boolean success = parsed != null && parsed.invoiceNo != null && !parsed.invoiceNo.isBlank();
-        String errorMsg;
-        if (success) {
-            errorMsg = "";
-        } else if (ocrError != null) {
-            errorMsg = ocrError;
-        } else if (parsed == null) {
-            errorMsg = "未识别到有效票面信息";
-        } else {
-            errorMsg = "未识别到发票号码，请人工补录";
-        }
-        errorMsg = truncate(errorMsg, 255);
-
-        if (success) {
-            Invoice existingNo = invoiceMapper.findByInvoiceNo(parsed.invoiceNo);
-            if (existingNo != null) {
-                deleteFileQuietly(savedPath);
-                throw new IllegalArgumentException(buildDuplicateMessage(existingNo, parsed.invoiceNo));
-            }
-        }
-
-        LocalDateTime now = LocalDateTime.now();
         Invoice invoice = new Invoice();
-        invoice.setInvoiceNo(success ? parsed.invoiceNo : null);
-        invoice.setInvoiceCode(success ? nvlStr(parsed.invoiceCode) : "");
-        invoice.setInvoiceType(success && parsed.invoiceType != null ? parsed.invoiceType : 7);
-        invoice.setInvoiceDate(success ? parsed.invoiceDate : null);
-        invoice.setBuyerName(success ? nvlStr(parsed.buyerName) : "");
-        invoice.setBuyerTaxNo(success ? nvlStr(parsed.buyerTaxNo) : "");
-        invoice.setSellerName(success ? nvlStr(parsed.sellerName) : "");
-        invoice.setSellerTaxNo(success ? nvlStr(parsed.sellerTaxNo) : "");
-        invoice.setTotalAmount(success ? scaleMoney(parsed.totalAmount) : BigDecimal.ZERO);
-        invoice.setTaxAmount(success ? scaleMoney(parsed.taxAmount) : BigDecimal.ZERO);
-        invoice.setWithoutTaxAmount(success ? scaleMoney(parsed.withoutTaxAmount) : BigDecimal.ZERO);
-        invoice.setCheckCode(success ? nvlStr(parsed.checkCode) : "");
+        invoice.setInvoiceNo(null);
+        invoice.setInvoiceCode("");
+        invoice.setInvoiceType(InvoiceDict.InvoiceType.OTHER.getCode());
+        invoice.setInvoiceDate(null);
+        invoice.setBuyerName("");
+        invoice.setBuyerTaxNo("");
+        invoice.setSellerName("");
+        invoice.setSellerTaxNo("");
+        invoice.setTotalAmount(BigDecimal.ZERO);
+        invoice.setTaxAmount(BigDecimal.ZERO);
+        invoice.setWithoutTaxAmount(BigDecimal.ZERO);
+        invoice.setCheckCode("");
         invoice.setMachineNo("");
         invoice.setFilePath(savedPath);
         invoice.setFileType(fileType);
         invoice.setFileMd5(md5);
-        invoice.setOcrStatus(success ? InvoiceDict.OcrStatus.SUCCESS.getCode() : InvoiceDict.OcrStatus.FAILED.getCode());
-        invoice.setOcrConfidence(success ? parsed.confidence : BigDecimal.ZERO);
-        invoice.setOcrTime(engineResult == null ? null : now);
-        invoice.setVerifyStatus(success ? InvoiceDict.VerifyStatus.PASS.getCode() : InvoiceDict.VerifyStatus.NONE.getCode());
-        invoice.setVerifyTime(success ? now : null);
-        invoice.setVerifyRemark(success ? "OCR识别成功，自动核验通过" : "");
+        invoice.setOcrStatus(InvoiceDict.OcrStatus.WAITING.getCode());
+        invoice.setOcrConfidence(BigDecimal.ZERO);
+        invoice.setOcrTime(null);
+        invoice.setVerifyStatus(InvoiceDict.VerifyStatus.NONE.getCode());
+        invoice.setVerifyTime(null);
+        invoice.setVerifyRemark("");
         invoice.setClaimId(0);
         invoice.setUploaderId(uploaderId == null ? 0 : uploaderId);
         invoice.setUseFlag(InvoiceDict.UseFlag.UNUSED.getCode());
         invoice.setDuplicateFlag(InvoiceDict.DuplicateFlag.NORMAL.getCode());
-        invoice.setRemark(errorMsg);
+        invoice.setRemark("");
         invoiceMapper.insert(invoice);
 
-        List<InvoiceItem> items = new ArrayList<>();
-        if (success && parsed.items != null && !parsed.items.isEmpty()) {
-            for (InvoiceItem item : parsed.items) {
-                item.setInvoiceId(invoice.getId());
-                if (item.getGoodsName() != null && item.getGoodsName().length() > 255) {
-                    item.setGoodsName(item.getGoodsName().substring(0, 255));
-                }
-                items.add(item);
-            }
-            invoiceItemMapper.batchInsert(items);
-        }
-
-        OcrRecord record = new OcrRecord();
-        record.setInvoiceId(invoice.getId());
-        record.setRequestId(UUID.randomUUID().toString());
-        record.setEngine("LOCAL");
-        record.setOcrType(fileType);
-        record.setFilePath(savedPath);
-        record.setFieldJson(null);
-        record.setRawResult(truncate(engineResult != null && engineResult.getText() != null
-                ? engineResult.getText() : errorMsg, 60000));
-        record.setConfidence(success ? parsed.confidence : BigDecimal.ZERO);
-        record.setCostMs(costMs);
-        record.setStatus(InvoiceDict.OcrStatus.SUCCESS.getCode().equals(invoice.getOcrStatus())
-                ? InvoiceDict.OcrStatus.SUCCESS.getCode() : InvoiceDict.OcrStatus.FAILED.getCode());
-        record.setErrorMsg(errorMsg);
-        ocrRecordMapper.insert(record);
-
-        log.info("发票上传识别：invoiceId=" + invoice.getId() + "，ocrId=" + record.getId()
-                + "，号码=" + invoice.getInvoiceNo() + "，状态=" + invoice.getOcrStatus()
-                + "，耗时=" + costMs + "ms，操作人=" + uploaderId);
-
         InvoiceOcrVo vo = new InvoiceOcrVo();
-        vo.setOcrId(record.getId());
         vo.setInvoiceId(invoice.getId());
         vo.setStatus(invoice.getOcrStatus());
-        vo.setMessage(success ? "识别成功" : errorMsg);
-        vo.setInvoiceNo(invoice.getInvoiceNo());
-        vo.setInvoiceDate(invoice.getInvoiceDate());
-        vo.setBuyerName(invoice.getBuyerName());
-        vo.setSellerName(invoice.getSellerName());
-        vo.setTotalAmount(invoice.getTotalAmount());
-        vo.setTaxAmount(invoice.getTaxAmount());
-        vo.setOcrConfidence(invoice.getOcrConfidence());
-        vo.setOcrTime(invoice.getOcrTime());
-        vo.setItems(items);
+        vo.setMessage("上传成功，保存报销单后自动识别");
+        vo.setInvoiceType(invoice.getInvoiceType());
+        vo.setOcrConfidence(BigDecimal.ZERO);
+        vo.setVerifyStatus(invoice.getVerifyStatus());
+        vo.setVerifyRemark("");
+        log.info("发票上传：invoiceId=" + invoice.getId() + "，文件=" + originalName + "，操作人=" + uploaderId);
         return vo;
     }
 
     @Override
-    public InvoiceVo ocrResult(Integer ocrId) {
-        OcrRecord record = ocrId == null ? null : ocrRecordMapper.findById(ocrId);
-        if (record == null) {
-            throw new IllegalArgumentException("识别记录不存在");
-        }
-        if (record.getInvoiceId() != null && record.getInvoiceId() > 0) {
-            InvoiceVo vo = detail(record.getInvoiceId());
-            vo.setOcrId(record.getId());
-            return vo;
-        }
-        InvoiceVo vo = new InvoiceVo();
-        vo.setOcrId(record.getId());
-        vo.setOcrStatus(record.getStatus());
-        vo.setOcrConfidence(record.getConfidence());
-        vo.setOcrTime(record.getCreateTime());
-        vo.setVerifyStatus(InvoiceDict.VerifyStatus.NONE.getCode());
-        vo.setVerifyRemark(record.getErrorMsg());
-        vo.setItems(new ArrayList<>());
-        return vo;
-    }
-
-    @Override
-    @Transactional
-    public void update(Integer id, InvoiceUpdateRequest req) {
-        Invoice existing = requireInvoice(id);
-        checkAccess(existing);
-        if (isUsed(existing)) {
-            throw new IllegalArgumentException("发票已被报销单使用，不能修改票面信息");
-        }
-        if (req == null) {
-            throw new IllegalArgumentException("请求内容不能为空");
-        }
-        String invoiceNo = trim(req.getInvoiceNo());
-        if (!INVOICE_NO_PATTERN.matcher(invoiceNo).matches()) {
-            throw new IllegalArgumentException("发票号码需为 6 ~ 32 位字母或数字");
-        }
-        Invoice same = invoiceMapper.findByInvoiceNo(invoiceNo);
-        if (same != null && !Objects.equals(same.getId(), id)) {
-            throw new IllegalArgumentException("发票号码已存在，不能重复登记");
-        }
-        Integer invoiceType = req.getInvoiceType() == null ? existing.getInvoiceType() : req.getInvoiceType();
-        if (!DictUtils.valid(InvoiceDict.InvoiceType.class, invoiceType)) {
-            throw new IllegalArgumentException("发票类型无效");
-        }
-        BigDecimal total = req.getTotalAmount();
-        if (total == null || total.compareTo(BigDecimal.ZERO) < 0) {
-            throw new IllegalArgumentException("价税合计金额必须大于等于 0");
-        }
-        total = scaleMoney(total);
-        if (total.compareTo(MAX_AMOUNT) > 0) {
-            throw new IllegalArgumentException("价税合计金额超出允许范围");
-        }
-        BigDecimal tax = req.getTaxAmount() == null ? BigDecimal.ZERO : req.getTaxAmount();
-        if (tax.compareTo(BigDecimal.ZERO) < 0) {
-            throw new IllegalArgumentException("税额不能为负数");
-        }
-        tax = scaleMoney(tax);
-        if (tax.compareTo(total) > 0) {
-            throw new IllegalArgumentException("税额不能大于价税合计");
-        }
-        BigDecimal without = req.getWithoutTaxAmount();
-        if (without == null) {
-            without = total.subtract(tax);
-        } else {
-            if (without.compareTo(BigDecimal.ZERO) < 0) {
-                throw new IllegalArgumentException("不含税金额不能为负数");
-            }
-            if (without.compareTo(total) > 0) {
-                throw new IllegalArgumentException("不含税金额不能大于价税合计");
-            }
-            without = scaleMoney(without);
-        }
-
-        existing.setInvoiceNo(invoiceNo);
-        existing.setInvoiceCode(limit(trim(req.getInvoiceCode()), 32, "发票代码"));
-        existing.setInvoiceType(invoiceType);
-        existing.setInvoiceDate(req.getInvoiceDate());
-        existing.setBuyerName(limit(trim(req.getBuyerName()), 128, "购买方名称"));
-        existing.setBuyerTaxNo(limit(trim(req.getBuyerTaxNo()), 32, "购买方纳税人识别号"));
-        existing.setSellerName(limit(trim(req.getSellerName()), 128, "销售方名称"));
-        existing.setSellerTaxNo(limit(trim(req.getSellerTaxNo()), 32, "销售方纳税人识别号"));
-        existing.setTotalAmount(total);
-        existing.setTaxAmount(tax);
-        existing.setWithoutTaxAmount(without);
-        existing.setCheckCode(limit(trim(req.getCheckCode()), 32, "校验码"));
-        existing.setRemark(limit(trim(req.getRemark()), 255, "备注"));
-        invoiceMapper.updateFields(existing);
-        log.info("修正发票票面信息：id=" + id + "，invoiceNo=" + invoiceNo
-                + "，操作人=" + ThreadLocalUtil.getCurrentUserId());
-    }
-
-    @Override
-    @Transactional
-    public void verify(Integer id, InvoiceVerifyRequest req) {
-        Invoice existing = requireInvoice(id);
-        checkAccess(existing);
-        if (isUsed(existing)) {
-            throw new IllegalArgumentException("发票已被报销单使用，不能修改核验结论");
-        }
-        if (req == null || req.getVerifyStatus() == null
-                || (req.getVerifyStatus() != 1 && req.getVerifyStatus() != 2)) {
-            throw new IllegalArgumentException("核验状态只能为 1（核验通过）或 2（核验失败）");
-        }
-        String remark = trim(req.getRemark());
-        if (remark.length() > 255) {
-            throw new IllegalArgumentException("核验说明不能超过 255 个字符");
-        }
-        if (remark.isEmpty()) {
-            remark = req.getVerifyStatus() == 1 ? "人工核验通过" : "人工核验不通过";
-        }
-        invoiceMapper.updateVerify(id, req.getVerifyStatus(), remark);
-        log.info("发票人工核验：id=" + id + "，结果=" + req.getVerifyStatus()
-                + "，操作人=" + ThreadLocalUtil.getCurrentUserId());
-    }
-
-    @Override
-    @Transactional
-    public void delete(Integer id) {
-        Invoice existing = requireInvoice(id);
-        checkAccess(existing);
-        if (isUsed(existing) || (existing.getClaimId() != null && existing.getClaimId() > 0)) {
-            throw new IllegalArgumentException("发票已被报销单使用，不能删除");
-        }
-        invoiceItemMapper.logicalDeleteByInvoiceId(id);
-        invoiceMapper.logicalDelete(id);
-        log.info("删除发票：id=" + id + "，invoiceNo=" + existing.getInvoiceNo()
-                + "，操作人=" + ThreadLocalUtil.getCurrentUserId());
-    }
-
-    @Override
-    public DuplicateCheckVo duplicateCheck(String invoiceNo, Integer excludeClaimId) {
-        String no = trim(invoiceNo);
-        if (no.isEmpty()) {
-            throw new IllegalArgumentException("请输入要校验的发票号码");
-        }
-        if (no.length() > 32) {
-            throw new IllegalArgumentException("发票号码格式不正确");
-        }
-        ClaimRef ref = expenseItemMapper.findDuplicateClaim(no, excludeClaimId);
-        Invoice inPool = invoiceMapper.findByInvoiceNo(no);
-        if (ref == null && inPool != null && inPool.getDataDeleteFlag() != null && inPool.getDataDeleteFlag() == 0) {
-            if (inPool.getClaimId() != null && inPool.getClaimId() > 0
-                    && !Objects.equals(inPool.getClaimId(), excludeClaimId)) {
-                ExpenseClaim claim = expenseClaimMapper.findById(inPool.getClaimId());
-                if (claim != null && !Objects.equals(claim.getStatus(), 8)) {
-                    ref = new ClaimRef();
-                    ref.setId(claim.getId());
-                    ref.setClaimNo(claim.getClaimNo());
-                }
-            }
-        }
-        DuplicateCheckVo vo = new DuplicateCheckVo();
-        vo.setInvoiceNo(no);
-        if (ref != null) {
-            vo.setDuplicated(true);
-            vo.setClaimId(ref.getId());
-            vo.setClaimNo(ref.getClaimNo());
-            vo.setMessage("该发票已被报销单 " + ref.getClaimNo() + " 使用");
-        } else {
-            vo.setDuplicated(false);
-            boolean existsUnused = inPool != null && inPool.getDataDeleteFlag() != null
-                    && inPool.getDataDeleteFlag() == 0
-                    && (inPool.getClaimId() == null || inPool.getClaimId() == 0);
-            vo.setMessage(existsUnused ? "未发现重复报销，但该发票已在发票池中（未使用）" : "未发现重复报销记录");
-        }
-        return vo;
-    }
-
-    /* ------------------------------ 内部工具 ------------------------------ */
-
-    private Invoice requireInvoice(Integer id) {
-        Invoice invoice = id == null ? null : invoiceMapper.findById(id);
-        if (invoice == null) {
-            throw new IllegalArgumentException("发票不存在");
-        }
-        return invoice;
-    }
-
-    private boolean isUsed(Invoice invoice) {
-        return (invoice.getUseFlag() != null && invoice.getUseFlag() != 0)
-                || (invoice.getClaimId() != null && invoice.getClaimId() > 0);
-    }
-
-    private void checkAccess(Invoice invoice) {
-        DataScopeFilter filter = dataScopeService.currentFilter();
-        if (filter.isAll()) {
+    public void triggerRecognize(Integer claimId, List<Integer> invoiceIds) {
+        if (claimId == null || invoiceIds == null || invoiceIds.isEmpty()) {
             return;
         }
-        Integer userId = ThreadLocalUtil.getCurrentUserId();
-        if (userId != null && Objects.equals(userId, invoice.getUploaderId())) {
-            return;
-        }
-        if (invoice.getClaimId() != null && invoice.getClaimId() > 0) {
-            ExpenseClaim claim = expenseClaimMapper.findById(invoice.getClaimId());
-            if (claim != null) {
-                if (filter.getCompanyIds().contains(claim.getCompanyId())
-                        || filter.getDeptIds().contains(claim.getDeptId())
-                        || (filter.isSelfOnly() && Objects.equals(userId, claim.getApplicantId()))) {
-                    return;
-                }
+        for (Integer invoiceId : new LinkedHashSet<>(invoiceIds)) {
+            if (invoiceId == null || invoiceId <= 0) {
+                continue;
+            }
+            try {
+                invoiceOcrExecutor.execute(() -> recognizeOne(claimId, invoiceId));
+            } catch (Exception e) {
+                log.error("提交发票识别任务失败：invoiceId=" + invoiceId + "，claimId=" + claimId, e);
+                markFailedQuietly(invoiceId, "提交识别任务失败：" + rootMessage(e));
             }
         }
-        throw new ForbiddenException("无权访问该发票（不在当前用户的数据权限范围内）");
+    }
+
+    /** 认领并发起单张发票识别，已被认领或非待识别的直接跳过 */
+    private void recognizeOne(Integer claimId, Integer invoiceId) {
+        try {
+            if (invoiceMapper.claimForRecognize(invoiceId, claimId) != 1) {
+                return;
+            }
+            Invoice invoice = invoiceMapper.findById(invoiceId);
+            if (invoice == null) {
+                return;
+            }
+            recognizeAsync(invoice);
+        } catch (Exception e) {
+            log.error("发票识别任务异常：invoiceId=" + invoiceId, e);
+            markFailedQuietly(invoiceId, "识别异常：" + rootMessage(e));
+        }
+    }
+
+    /** 后台线程识别并回写发票 */
+    private void recognizeAsync(Invoice invoice) {
+        Integer invoiceId = invoice.getId();
+        String savedPath = invoice.getFilePath();
+        Integer fileType = invoice.getFileType();
+        Integer uploaderId = invoice.getUploaderId();
+        String originalName = savedPath == null || savedPath.isBlank()
+                ? "invoice-" + invoiceId : Path.of(savedPath).getFileName().toString();
+        long start = System.currentTimeMillis();
+        OcrEngineResult engineResult = null;
+        String ocrError = null;
+        try {
+            byte[] bytes = Files.readAllBytes(Path.of(savedPath));
+            engineResult = ocrClient.recognize(bytes, originalName);
+        } catch (Exception e) {
+            ocrError = "OCR 服务调用失败：" + rootMessage(e);
+            log.warn("发票异步识别失败：invoiceId=" + invoiceId + "，" + ocrError);
+        }
+        int costMs = (int) Math.min(Integer.MAX_VALUE, System.currentTimeMillis() - start);
+
+        try {
+            InvoiceTextParser.ParsedInvoice parsed = engineResult == null ? null : InvoiceTextParser.parse(engineResult);
+            boolean success = parsed != null && parsed.invoiceNo != null && !parsed.invoiceNo.isBlank();
+            String errorMsg;
+            if (success) {
+                errorMsg = "";
+            } else if (ocrError != null) {
+                errorMsg = ocrError;
+            } else if (parsed == null) {
+                errorMsg = "未识别到有效票面信息";
+            } else {
+                errorMsg = "未识别到发票号码";
+            }
+            errorMsg = truncate(errorMsg, 255);
+
+            LocalDateTime now = LocalDateTime.now();
+            Invoice updated = new Invoice();
+            updated.setId(invoiceId);
+            updated.setInvoiceNo(success ? parsed.invoiceNo : null);
+            updated.setInvoiceType(success && parsed.invoiceType != null
+                    ? parsed.invoiceType : InvoiceDict.InvoiceType.OTHER.getCode());
+            updated.setInvoiceDate(success ? parsed.invoiceDate : null);
+            updated.setOcrStatus(success ? InvoiceDict.OcrStatus.SUCCESS.getCode() : InvoiceDict.OcrStatus.FAILED.getCode());
+            updated.setOcrConfidence(success && parsed.confidence != null ? parsed.confidence : BigDecimal.ZERO);
+            updated.setOcrTime(now);
+            updated.setVerifyStatus(success ? InvoiceDict.VerifyStatus.PASS.getCode() : InvoiceDict.VerifyStatus.NONE.getCode());
+            updated.setVerifyTime(success ? now : null);
+            updated.setVerifyRemark(success ? buildVerifyRemark(parsed) : errorMsg);
+            updated.setDuplicateFlag(success
+                    && invoiceMapper.countOtherActiveUsage(parsed.invoiceNo, null) > 0
+                    ? InvoiceDict.DuplicateFlag.SUSPECTED.getCode() : InvoiceDict.DuplicateFlag.NORMAL.getCode());
+            updated.setRemark(errorMsg);
+            if (invoiceMapper.updateOcrResult(updated) == 0) {
+                log.info("发票已被清理，跳过识别结果回写：invoiceId=" + invoiceId);
+                return;
+            }
+
+            OcrRecord record = new OcrRecord();
+            record.setInvoiceId(invoiceId);
+            record.setRequestId(UUID.randomUUID().toString());
+            record.setEngine("LOCAL");
+            record.setOcrType(fileType);
+            record.setFilePath(savedPath);
+            record.setFieldJson(null);
+            record.setRawResult(truncate(engineResult != null && engineResult.getText() != null
+                    ? engineResult.getText() : errorMsg, 60000));
+            record.setConfidence(updated.getOcrConfidence());
+            record.setCostMs(costMs);
+            record.setStatus(updated.getOcrStatus());
+            record.setErrorMsg(errorMsg);
+            ocrRecordMapper.insert(record);
+
+            log.info("发票异步识别完成：invoiceId=" + invoiceId + "，ocrId=" + record.getId()
+                    + "，号码=" + updated.getInvoiceNo() + "，类型=" + updated.getInvoiceType()
+                    + "，开票日期=" + updated.getInvoiceDate() + "，核验状态=" + updated.getVerifyStatus()
+                    + "，耗时=" + costMs + "ms，操作人=" + uploaderId);
+        } catch (Exception e) {
+            log.error("发票异步识别异常：invoiceId=" + invoiceId, e);
+            markFailedQuietly(invoiceId, "识别异常：" + rootMessage(e));
+        }
+    }
+
+    /** 核验说明即发票识别信息：号码、类型、开票日期 */
+    private static String buildVerifyRemark(InvoiceTextParser.ParsedInvoice parsed) {
+        String typeLabel = DictUtils.label(InvoiceDict.InvoiceType.class, parsed.invoiceType);
+        return truncate("发票号码：" + (parsed.invoiceNo == null ? "" : parsed.invoiceNo)
+                + "；发票类型：" + (typeLabel.isEmpty() ? "其他" : typeLabel)
+                + "；开票日期：" + (parsed.invoiceDate == null ? "" : parsed.invoiceDate), 255);
+    }
+
+    /** 线程异常兜底：把发票置为识别失败，避免一直停留在识别中 */
+    private void markFailedQuietly(Integer invoiceId, String message) {
+        try {
+            String msg = truncate(message, 255);
+            Invoice invoice = new Invoice();
+            invoice.setId(invoiceId);
+            invoice.setInvoiceNo(null);
+            invoice.setInvoiceType(InvoiceDict.InvoiceType.OTHER.getCode());
+            invoice.setInvoiceDate(null);
+            invoice.setOcrStatus(InvoiceDict.OcrStatus.FAILED.getCode());
+            invoice.setOcrConfidence(BigDecimal.ZERO);
+            invoice.setOcrTime(LocalDateTime.now());
+            invoice.setVerifyStatus(InvoiceDict.VerifyStatus.NONE.getCode());
+            invoice.setVerifyTime(null);
+            invoice.setVerifyRemark(msg);
+            invoice.setDuplicateFlag(InvoiceDict.DuplicateFlag.NORMAL.getCode());
+            invoice.setRemark(msg);
+            invoiceMapper.updateOcrResult(invoice);
+        } catch (Exception e) {
+            log.error("回写发票识别失败状态异常：invoiceId=" + invoiceId, e);
+        }
     }
 
     private String storeFile(byte[] bytes, String ext) {
@@ -495,18 +306,6 @@ public class InvoiceServiceImpl implements InvoiceService {
         }
     }
 
-    private String buildDuplicateMessage(Invoice existing, String invoiceNo) {
-        if (existing.getDataDeleteFlag() != null && existing.getDataDeleteFlag() == 1) {
-            return "发票号码 " + invoiceNo + " 与已删除的发票记录冲突，无法重复入库";
-        }
-        if (existing.getClaimId() != null && existing.getClaimId() > 0) {
-            ExpenseClaim claim = expenseClaimMapper.findById(existing.getClaimId());
-            String claimNo = claim == null ? "#" + existing.getClaimId() : claim.getClaimNo();
-            return "发票号码 " + invoiceNo + " 已被报销单 " + claimNo + " 使用，不能重复报销";
-        }
-        return "发票号码 " + invoiceNo + " 已存在于发票池中";
-    }
-
     private static String extensionOf(String name) {
         int idx = name.lastIndexOf('.');
         if (idx < 0 || idx == name.length() - 1) {
@@ -526,7 +325,6 @@ public class InvoiceServiceImpl implements InvoiceService {
     }
 
     private static String rootMessage(Throwable e) {
-        // 优先取异常链中第一个可读文案，避免 ConnectException 等无消息异常退化成 ClosedChannelException
         Throwable cur = e;
         while (cur != null) {
             String msg = cur.getMessage();
@@ -541,28 +339,6 @@ public class InvoiceServiceImpl implements InvoiceService {
             cur = cur.getCause();
         }
         return cur.getClass().getSimpleName();
-    }
-
-    private static BigDecimal scaleMoney(BigDecimal value) {
-        if (value == null) {
-            return BigDecimal.ZERO;
-        }
-        return value.setScale(2, RoundingMode.HALF_UP);
-    }
-
-    private static String nvlStr(String value) {
-        return value == null ? "" : value;
-    }
-
-    private static String trim(String value) {
-        return value == null ? "" : value.trim();
-    }
-
-    private static String limit(String value, int max, String label) {
-        if (value.length() > max) {
-            throw new IllegalArgumentException(label + "不能超过 " + max + " 个字符");
-        }
-        return value;
     }
 
     private static String truncate(String value, int max) {

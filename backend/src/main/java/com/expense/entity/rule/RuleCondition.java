@@ -24,7 +24,7 @@ public class RuleCondition extends BaseEntity {
     /** 条件组序号 */
     private Integer groupNo;
 
-    /** 字段名，如 claim.totalAmount / invoice.invoiceDate / invoice.ocrConfidence */
+    /** 字段名，如 claim.total_amount / invoice.invoice_date / invoice.invoice_no */
     private String fieldName;
 
     /** 字段中文名，仅用于展示 */

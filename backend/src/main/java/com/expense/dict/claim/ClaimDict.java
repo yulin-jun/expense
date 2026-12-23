@@ -53,8 +53,6 @@ public final class ClaimDict {
     @AllArgsConstructor
     public enum ClaimStatus implements CodeDict<Integer> {
         DRAFT(0, "草稿"),
-        PENDING_AUDIT(1, "待机审"),
-        AUDIT_BLOCKED(2, "机审拦截"),
         PENDING_APPROVAL(3, "待审批"),
         APPROVING(4, "审批中"),
         APPROVED(5, "审批通过"),
@@ -65,9 +63,9 @@ public final class ClaimDict {
         private final Integer code;
         private final String label;
 
-        /** 报销人是否可编辑/删除：草稿、机审拦截（修改后重提）与审批驳回 */
+        /** 报销人是否可编辑/删除：草稿与审批驳回 */
         public boolean isEditable() {
-            return this == DRAFT || this == AUDIT_BLOCKED || this == REJECTED;
+            return this == DRAFT || this == REJECTED;
         }
 
         /** 流程是否已终结：已支付/已作废不可再流转 */
@@ -80,40 +78,10 @@ public final class ClaimDict {
             return this == PENDING_APPROVAL || this == APPROVING;
         }
 
-        /** 审批开始前是否可撤回（待机审 / 待审批） */
+        /** 审批开始前是否可撤回（待审批） */
         public boolean canWithdraw() {
-            return this == PENDING_AUDIT || this == PENDING_APPROVAL;
+            return this == PENDING_APPROVAL;
         }
-
-        /** 是否可执行规则引擎机审 */
-        public boolean isAuditable() {
-            return this == PENDING_AUDIT;
-        }
-    }
-
-    /** 机审结论：expense_claim.audit_result */
-    @Getter
-    @AllArgsConstructor
-    public enum AuditResult implements CodeDict<Integer> {
-        NOT_EXECUTED(0, "未执行"),
-        PASS(1, "通过"),
-        WARN(2, "通过但有警告"),
-        BLOCK(3, "拦截");
-
-        private final Integer code;
-        private final String label;
-    }
-
-    /** 风险等级：expense_claim.risk_level */
-    @Getter
-    @AllArgsConstructor
-    public enum RiskLevel implements CodeDict<Integer> {
-        LOW(1, "低"),
-        MEDIUM(2, "中"),
-        HIGH(3, "高");
-
-        private final Integer code;
-        private final String label;
     }
 
     /** 城市级别：expense_standard.city_level，用于匹配住宿/餐饮限额 */

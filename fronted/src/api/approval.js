@@ -11,7 +11,6 @@ import request from './request'
  * @param {number} [params.pageNum=1]
  * @param {number} [params.pageSize=10]
  * @param {number} [params.claimType]
- * @param {number} [params.riskLevel] 1低 2中 3高
  */
 export function pageTodo(params) {
   return request.get('/approval/todo/page', { params })

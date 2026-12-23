@@ -178,17 +178,72 @@ def recognize(image_path: str) -> Dict[str, Any]:
     }
 
 
+def _pdf_text_layer(pdf_path: str, dpi: int, max_pages: int) -> tuple:
+    """
+    读取 PDF 文本层（电子发票通常自带文本层，坐标精确、无识别错字）。
+    返回 (lines, pages)；扫描件无文本层时 lines 为空。
+    """
+    import re
+
+    import pymupdf
+
+    zoom = dpi / 72.0
+    doc = pymupdf.open(pdf_path)
+    pages = min(doc.page_count, max_pages)
+    lines: List[Dict[str, Any]] = []
+    try:
+        for page_no in range(pages):
+            page = doc.load_page(page_no)
+            data = page.get_text("dict")
+            for block in data.get("blocks", []):
+                if block.get("type") != 0:
+                    continue
+                for ln in block.get("lines", []):
+                    for span in ln.get("spans", []):
+                        text = span.get("text") or ""
+                        x0, y0, x1, y1 = span.get("bbox", (0, 0, 0, 0))
+                        if not text.strip() or x1 <= x0:
+                            continue
+                        # 同一 span 内可能并排多个单元格（如 "名称  规格型号  单位"），按空白拆块并按字符位置估算坐标
+                        total = len(text)
+                        width = x1 - x0
+                        for m in re.finditer(r"\S+", text):
+                            sx = x0 + width * m.start() / total
+                            ex = x0 + width * m.end() / total
+                            box = [
+                                [sx * zoom, y0 * zoom],
+                                [ex * zoom, y0 * zoom],
+                                [ex * zoom, y1 * zoom],
+                                [sx * zoom, y1 * zoom],
+                            ]
+                            lines.append(
+                                {"text": m.group(0), "score": 1.0, "box": box, "page": page_no + 1}
+                            )
+    finally:
+        doc.close()
+    return lines, pages
+
+
 def recognize_pdf(pdf_path: str, dpi: int = 200, max_pages: int = 3) -> Dict[str, Any]:
     """
-    PDF 逐页渲染后识别。
-    报销场景中电子发票多为 PDF，票据正文通常在第 1 页，
-    默认最多取前 3 页，避免多页附件拖慢响应。
+    PDF 识别：优先使用文本层（电子发票），扫描件回退 PaddleOCR 逐页渲染识别。
+    票据正文通常在第 1 页，默认最多取前 3 页，避免多页附件拖慢响应。
     """
+    text_lines, pages = _pdf_text_layer(pdf_path, dpi, max_pages)
+    chars = sum(len(line["text"]) for line in text_lines)
+    if chars >= 30 and any("发票" in line["text"] for line in text_lines):
+        return {
+            "file": os.path.basename(pdf_path),
+            "pages": pages,
+            "count": len(text_lines),
+            "text": "\n".join(line["text"] for line in text_lines),
+            "lines": text_lines,
+        }
+
     import pymupdf
 
     engine = get_engine()
     doc = pymupdf.open(pdf_path)
-    pages = min(doc.page_count, max_pages)
     zoom = dpi / 72.0
 
     all_lines: List[Dict[str, Any]] = []

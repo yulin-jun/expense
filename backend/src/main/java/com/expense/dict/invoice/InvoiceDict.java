@@ -53,15 +53,14 @@ public final class InvoiceDict {
     }
 
     /**
-     * 核验状态：invoice.verify_status、expense_item.verify_status。
-     * <p>系统未接入税局验真接口，识别成功即置为核验通过；字段独立保留以便后续接入。</p>
+     * 核验状态（发票识别结果）：invoice.verify_status、expense_item.verify_status。
+     * <p>0 未核验（识别中或识别失败），1 核验通过（识别成功）；提交审批时据此校验。</p>
      */
     @Getter
     @AllArgsConstructor
     public enum VerifyStatus implements CodeDict<Integer> {
         NONE(0, "未核验"),
-        PASS(1, "核验通过"),
-        FAIL(2, "核验失败");
+        PASS(1, "核验通过");
 
         private final Integer code;
         private final String label;

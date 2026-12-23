@@ -1,5 +1,6 @@
 package com.expense.dto.claim;
 
+import com.expense.dto.rule.RuleLogVo;
 import com.fasterxml.jackson.annotation.JsonFormat;
 import lombok.Data;
 
@@ -23,15 +24,8 @@ public class ClaimVo {
     private BigDecimal invoiceAmount;
     private Integer invoiceCount;
     private Integer status;
-    private Integer auditResult;
-    private Integer riskLevel;
-    private Integer riskScore;
-    private Integer hitRuleCount;
-    private String auditSummary;
     @JsonFormat(pattern = "yyyy-MM-dd HH:mm:ss")
     private LocalDateTime submitTime;
-    @JsonFormat(pattern = "yyyy-MM-dd HH:mm:ss")
-    private LocalDateTime auditTime;
     @JsonFormat(pattern = "yyyy-MM-dd HH:mm:ss")
     private LocalDateTime finishTime;
     @JsonFormat(pattern = "yyyy-MM-dd HH:mm:ss")
@@ -42,4 +36,8 @@ public class ClaimVo {
     private LocalDateTime createTime;
     /** 详情返回，列表为 null */
     private List<ClaimItemVo> items;
+    /** 详情返回关联发票列表 */
+    private List<ClaimInvoiceVo> invoices;
+    /** 详情返回规则校验记录（最近一次提交的规则执行日志） */
+    private List<RuleLogVo> ruleLogs;
 }

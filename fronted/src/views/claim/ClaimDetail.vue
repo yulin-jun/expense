@@ -23,15 +23,6 @@
           编辑
         </el-button>
         <el-button
-          v-if="claim.status === 0 && canSubmit"
-          type="success"
-          :icon="Check"
-          :loading="acting"
-          @click="handleSubmit"
-        >
-          提交
-        </el-button>
-        <el-button
           v-if="isClaimWithdrawable(claim.status) && canSubmit"
           type="warning"
           plain
@@ -66,7 +57,7 @@
 
     <el-alert
       v-if="claim && claim.status === 3"
-      title="已提交并完成机审，当前等待审批（审批流程暂未开放）；如需调整明细或发票，可点击「撤回」回到草稿后修改"
+      title="已提交，当前等待审批（审批流程暂未开放）；如需调整明细或发票，可点击「撤回」回到草稿后修改"
       type="info"
       :closable="false"
       show-icon
@@ -111,10 +102,10 @@
         </div>
       </section>
 
-      <!-- 金额与机审 -->
+      <!-- 金额信息 -->
       <section class="panel">
         <div class="panel-body">
-          <span class="panel-title">金额与机审结论</span>
+          <span class="panel-title">金额信息</span>
 
           <div class="metric-grid mt-16">
             <div class="metric">
@@ -122,45 +113,10 @@
               <span class="metric-value">{{ formatAmount(claim.totalAmount) }}</span>
             </div>
             <div class="metric">
-              <span class="metric-label">发票金额</span>
-              <span class="metric-value">{{ formatAmount(claim.invoiceAmount) }}</span>
-            </div>
-            <div class="metric">
               <span class="metric-label">发票张数</span>
-              <span class="metric-value">{{ claim.invoiceCount ?? 0 }}</span>
-            </div>
-            <div class="metric">
-              <span class="metric-label">机审结论</span>
-              <span class="metric-value">
-                <el-tag :type="auditResultType(claim.auditResult)" size="small">
-                  {{ dictStore.label('AuditResult', claim.auditResult) }}
-                </el-tag>
-              </span>
-            </div>
-            <div class="metric">
-              <span class="metric-label">风险等级</span>
-              <span class="metric-value">
-                <el-tag :type="riskLevelType(claim.riskLevel)" size="small">
-                  {{ dictStore.label('RiskLevel', claim.riskLevel) }}
-                </el-tag>
-              </span>
-            </div>
-            <div class="metric">
-              <span class="metric-label">风险评分 / 命中规则</span>
-              <span class="metric-value">
-                {{ claim.riskScore ?? 0 }} 分 / {{ claim.hitRuleCount ?? 0 }} 条
-              </span>
+              <span class="metric-value">{{ claim.invoiceCount ?? (claim.invoices || []).length }}</span>
             </div>
           </div>
-
-          <el-alert
-            v-if="claim.auditSummary"
-            :title="claim.auditSummary"
-            type="info"
-            :closable="false"
-            show-icon
-            class="mt-16"
-          />
         </div>
       </section>
 
@@ -197,9 +153,6 @@
             <el-table-column label="发生城市" width="100" align="center">
               <template #default="{ row }">{{ row.city || '-' }}</template>
             </el-table-column>
-            <el-table-column label="发票号码" width="150">
-              <template #default="{ row }">{{ row.invoiceNo || '无票' }}</template>
-            </el-table-column>
             <el-table-column label="费用说明" min-width="180" show-overflow-tooltip>
               <template #default="{ row }">{{ row.description || '-' }}</template>
             </el-table-column>
@@ -207,38 +160,99 @@
         </div>
       </section>
 
-      <!-- 机审命中明细 -->
-      <section v-if="audit" class="panel">
+      <!-- 发票附件 -->
+      <section class="panel">
         <div class="panel-body">
-          <span class="panel-title">规则机审明细</span>
+          <span class="panel-title">发票附件（{{ (claim.invoices || []).length }} 张）</span>
 
           <el-table
-            :data="audit.hits || []"
+            :data="claim.invoices || []"
             border
             size="small"
             class="mt-16"
             :header-cell-style="{ background: '#f8fafd', color: '#5b667a', fontWeight: '600' }"
-            empty-text="未命中任何规则"
+            empty-text="无发票"
           >
-            <el-table-column label="规则编码" width="100" align="center">
+            <el-table-column label="#" type="index" width="46" align="center" />
+            <el-table-column label="核验状态" width="100" align="center">
               <template #default="{ row }">
-                <el-tag :type="row.action === 3 ? 'danger' : 'warning'" size="small" effect="plain">
-                  {{ row.ruleCode }}
+                <el-tag :type="row.verifyStatus === 1 ? 'success' : 'warning'" size="small" effect="plain">
+                  {{ dictStore.label('VerifyStatus', row.verifyStatus) }}
                 </el-tag>
               </template>
             </el-table-column>
-            <el-table-column prop="ruleName" label="规则名称" width="170" show-overflow-tooltip />
-            <el-table-column prop="message" label="命中说明" min-width="260" show-overflow-tooltip />
-            <el-table-column label="对象" width="160" show-overflow-tooltip>
-              <template #default="{ row }">{{ row.targetNo || row.targetType || '-' }}</template>
+            <el-table-column label="发票号码" width="190">
+              <template #default="{ row }">{{ row.invoiceNo || '未识别' }}</template>
             </el-table-column>
-            <el-table-column label="分值" width="70" align="right">
-              <template #default="{ row }">{{ row.score ?? 0 }}</template>
+            <el-table-column label="发票类型" width="160">
+              <template #default="{ row }">{{ dictStore.label('InvoiceType', row.invoiceType) }}</template>
             </el-table-column>
-            <el-table-column label="处置" width="90" align="center">
+            <el-table-column label="开票日期" width="120" align="center">
+              <template #default="{ row }">{{ formatDate(row.invoiceDate) }}</template>
+            </el-table-column>
+            <el-table-column label="说明" min-width="200" show-overflow-tooltip>
               <template #default="{ row }">
-                {{ row.action === 3 ? '拦截' : row.action === 2 ? '警告' : '通过' }}
+                {{ row.remark || (row.duplicateFlag === 1 ? '疑似重复发票' : '-') }}
               </template>
+            </el-table-column>
+          </el-table>
+        </div>
+      </section>
+
+      <!-- 规则校验记录 -->
+      <section v-if="(claim.ruleLogs || []).length" class="panel">
+        <div class="panel-body">
+          <span class="panel-title">规则校验记录（{{ claim.ruleLogs.length }} 条）</span>
+
+          <el-table
+            :data="claim.ruleLogs"
+            border
+            size="small"
+            class="mt-16"
+            :header-cell-style="{ background: '#f8fafd', color: '#5b667a', fontWeight: '600' }"
+            empty-text="暂无规则校验记录"
+          >
+            <el-table-column label="规则" min-width="180" show-overflow-tooltip>
+              <template #default="{ row }">
+                <span class="mono">{{ row.ruleCode }}</span> {{ row.ruleName }}
+              </template>
+            </el-table-column>
+            <el-table-column label="命中" width="80" align="center">
+              <template #default="{ row }">
+                <el-tag :type="row.hitFlag === 1 ? 'danger' : 'info'" size="small" effect="light">
+                  {{ dictStore.label('HitFlag', row.hitFlag) }}
+                </el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="动作" width="80" align="center">
+              <template #default="{ row }">
+                <el-tag
+                  :type="row.action === 3 ? 'danger' : row.action === 2 ? 'warning' : 'success'"
+                  size="small"
+                  effect="plain"
+                >
+                  {{ dictStore.label('RuleAction', row.action) }}
+                </el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column prop="riskScore" label="风险分" width="80" align="center" />
+            <el-table-column label="校验对象" width="120" align="center">
+              <template #default="{ row }">
+                {{ dictStore.label('TargetType', row.targetType)
+                }}{{ row.targetId ? ` #${row.targetId}` : '' }}
+              </template>
+            </el-table-column>
+            <el-table-column prop="actualValue" label="实际值" min-width="170" show-overflow-tooltip>
+              <template #default="{ row }">{{ row.actualValue || '-' }}</template>
+            </el-table-column>
+            <el-table-column prop="expectValue" label="期望值" min-width="150" show-overflow-tooltip>
+              <template #default="{ row }">{{ row.expectValue || '-' }}</template>
+            </el-table-column>
+            <el-table-column prop="message" label="提示信息" min-width="200" show-overflow-tooltip>
+              <template #default="{ row }">{{ row.message || '-' }}</template>
+            </el-table-column>
+            <el-table-column label="执行时间" width="165" align="center">
+              <template #default="{ row }">{{ formatDate(row.executeTime, true) }}</template>
             </el-table-column>
           </el-table>
         </div>
@@ -279,21 +293,19 @@
 import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { ArrowLeft, Check, CircleClose, Delete, Edit, RefreshLeft } from '@element-plus/icons-vue'
+import { ArrowLeft, CircleClose, Delete, Edit, RefreshLeft } from '@element-plus/icons-vue'
 
 import { getApprovalTrail } from '@/api/approval'
-import { deleteClaim, getAuditResult, getClaim, submitClaim, voidClaim, withdrawClaim } from '@/api/claim'
+import { deleteClaim, getClaim, voidClaim, withdrawClaim } from '@/api/claim'
 import { showError } from '@/api/request'
 import { useDictStore } from '@/stores/dict'
 import { useUserStore } from '@/stores/user'
 import { formatAmount, formatDate, formatNumber } from '@/utils/format'
 import {
-  auditResultType,
   claimStatusType,
   isClaimEditable,
   isClaimFinished,
-  isClaimWithdrawable,
-  riskLevelType
+  isClaimWithdrawable
 } from '@/utils/status'
 
 const route = useRoute()
@@ -304,7 +316,6 @@ const userStore = useUserStore()
 const loading = ref(false)
 const acting = ref(false)
 const claim = ref(null)
-const audit = ref(null)
 const trail = ref([])
 const loadError = ref('')
 
@@ -334,12 +345,6 @@ async function loadDetail() {
   if (!claim.value) return
 
   try {
-    audit.value = await getAuditResult(claimId.value)
-  } catch {
-    audit.value = null
-  }
-
-  try {
     const data = await getApprovalTrail(claimId.value)
     trail.value = Array.isArray(data) ? data : []
   } catch {
@@ -348,36 +353,10 @@ async function loadDetail() {
   }
 }
 
-async function handleSubmit() {
-  try {
-    await ElMessageBox.confirm(
-      '提交后系统将自动执行规则机审，命中拦截规则会退回修改。确认提交？',
-      '提交报销单',
-      { type: 'warning', confirmButtonText: '提交', cancelButtonText: '取消' }
-    )
-  } catch {
-    return
-  }
-  acting.value = true
-  try {
-    const result = await submitClaim(claimId.value)
-    if (result?.auditResult === 3) {
-      ElMessage.warning('已提交，机审命中规则被拦截，请查看下方机审明细后修改')
-    } else {
-      ElMessage.success('已提交，机审完成')
-    }
-    await loadDetail()
-  } catch (error) {
-    showError(error, '提交失败')
-  } finally {
-    acting.value = false
-  }
-}
-
 async function handleWithdraw() {
   try {
     await ElMessageBox.confirm(
-      '撤回后单据回到草稿状态，可修改明细并重新提交机审，确认撤回？',
+      '撤回后单据回到草稿状态，可修改明细并重新提交，确认撤回？',
       '撤回报销单',
       { type: 'warning', confirmButtonText: '撤回', cancelButtonText: '取消' }
     )

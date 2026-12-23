@@ -2,30 +2,34 @@ package com.expense.service.claim.impl;
 
 import com.expense.dict.claim.ClaimDict;
 import com.expense.dict.common.DictUtils;
-import com.expense.dto.claim.ClaimAuditVo;
+import com.expense.dict.invoice.InvoiceDict;
 import com.expense.dto.claim.ClaimItemRequest;
+import com.expense.dto.claim.ClaimInvoiceVo;
 import com.expense.dto.claim.ClaimItemVo;
 import com.expense.dto.claim.ClaimQuery;
+import com.expense.dto.claim.ClaimSubmitVo;
+import com.expense.dto.claim.ClaimRef;
 import com.expense.dto.claim.ClaimSaveRequest;
 import com.expense.dto.claim.ClaimVo;
 import com.expense.dto.common.PageResult;
+import com.expense.dto.rule.RuleExecuteResult;
 import com.expense.entity.org.Company;
 import com.expense.entity.claim.ExpenseClaim;
 import com.expense.entity.claim.ExpenseItem;
 import com.expense.entity.invoice.Invoice;
-import com.expense.entity.rule.RuleExecuteLog;
 import com.expense.entity.system.User;
 import com.expense.exception.ForbiddenException;
 import com.expense.mapper.org.CompanyMapper;
 import com.expense.mapper.claim.ExpenseClaimMapper;
 import com.expense.mapper.claim.ExpenseItemMapper;
 import com.expense.mapper.invoice.InvoiceMapper;
-import com.expense.mapper.rule.RuleExecuteLogMapper;
 import com.expense.mapper.system.UserMapper;
 import com.expense.security.DataScopeFilter;
 import com.expense.security.DataScopeService;
 import com.expense.service.claim.ClaimService;
-import com.expense.service.claim.InvoiceAuditService;
+import com.expense.service.invoice.InvoiceService;
+import com.expense.service.rule.RuleEngineService;
+import com.expense.service.rule.RuleService;
 import com.expense.utils.ThreadLocalUtil;
 import org.apache.commons.logging.Log;
 import org.apache.commons.logging.LogFactory;
@@ -33,6 +37,8 @@ import org.springframework.beans.BeanUtils;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
@@ -40,13 +46,12 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
-import java.util.HashMap;
-import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 @Service
 public class ClaimServiceImpl implements ClaimService {
@@ -55,6 +60,10 @@ public class ClaimServiceImpl implements ClaimService {
     private static final Object CLAIM_NO_LOCK = new Object();
     private static final DateTimeFormatter DAY_FMT = DateTimeFormatter.ofPattern("yyyyMMdd");
     private static final BigDecimal MAX_AMOUNT = new BigDecimal("999999999999.99");
+    /** 提交审批时等待发票异步识别的最大时长 */
+    private static final long INVOICE_RECOGNITION_WAIT_MS = 20_000L;
+    /** 从核验说明（发票识别信息）中提取发票号码 */
+    private static final Pattern VERIFY_INVOICE_NO = Pattern.compile("发票号码[：:]\\s*([0-9A-Za-z]+)");
 
     @Autowired
     private ExpenseClaimMapper expenseClaimMapper;
@@ -67,11 +76,13 @@ public class ClaimServiceImpl implements ClaimService {
     @Autowired
     private UserMapper userMapper;
     @Autowired
-    private RuleExecuteLogMapper ruleExecuteLogMapper;
-    @Autowired
     private DataScopeService dataScopeService;
     @Autowired
-    private InvoiceAuditService invoiceAuditService;
+    private InvoiceService invoiceService;
+    @Autowired
+    private RuleEngineService ruleEngineService;
+    @Autowired
+    private RuleService ruleService;
 
     @Override
     public PageResult<ClaimVo> page(ClaimQuery query) {
@@ -102,6 +113,12 @@ public class ClaimServiceImpl implements ClaimService {
             items.add(itemVo);
         }
         vo.setItems(items);
+        List<ClaimInvoiceVo> invoices = new ArrayList<>();
+        for (Invoice invoice : invoiceMapper.selectByClaimId(id)) {
+            invoices.add(toInvoiceVo(invoice));
+        }
+        vo.setInvoices(invoices);
+        vo.setRuleLogs(ruleService.listLogsByClaim(id));
         return vo;
     }
 
@@ -110,7 +127,10 @@ public class ClaimServiceImpl implements ClaimService {
     public ExpenseClaim create(ClaimSaveRequest req) {
         User applicant = requireApplicant();
         validateHeader(req);
-        Prepared prepared = prepareItems(req, null, null);
+        Prepared prepared = prepareItems(req);
+        prepared.invoices = prepareInvoices(req.getInvoiceIds(), null);
+        prepared.invoiceAmount = sumInvoiceAmount(prepared.invoices);
+        prepared.invoiceCount = prepared.invoices.size();
 
         ExpenseClaim claim = new ExpenseClaim();
         claim.setApplicantId(applicant.getId());
@@ -124,11 +144,6 @@ public class ClaimServiceImpl implements ClaimService {
         claim.setInvoiceAmount(prepared.invoiceAmount);
         claim.setInvoiceCount(prepared.invoiceCount);
         claim.setStatus(ClaimDict.ClaimStatus.DRAFT.getCode());
-        claim.setAuditResult(ClaimDict.AuditResult.NOT_EXECUTED.getCode());
-        claim.setRiskLevel(ClaimDict.RiskLevel.LOW.getCode());
-        claim.setRiskScore(0);
-        claim.setHitRuleCount(0);
-        claim.setAuditSummary("");
         claim.setCurrentNodeNo(0);
         claim.setCurrentApproverId(0);
         claim.setPayAmount(BigDecimal.ZERO);
@@ -151,7 +166,16 @@ public class ClaimServiceImpl implements ClaimService {
         assertVisible(claim);
         requireEditable(claim);
         validateHeader(req);
-        Prepared prepared = prepareItems(req, id, claim);
+        Prepared prepared = prepareItems(req);
+        prepared.invoices = prepareInvoices(req.getInvoiceIds(), id);
+        prepared.invoiceAmount = sumInvoiceAmount(prepared.invoices);
+        prepared.invoiceCount = prepared.invoices.size();
+
+        // 记录修改前关联的发票，保存后仅对新关联的发票触发识别
+        Set<Integer> oldInvoiceIds = new LinkedHashSet<>();
+        for (Invoice old : invoiceMapper.selectByClaimId(id)) {
+            oldInvoiceIds.add(old.getId());
+        }
 
         // 先释放旧发票关联并作废旧明细，再按本次提交重建
         invoiceMapper.releaseByClaimId(id);
@@ -164,19 +188,30 @@ public class ClaimServiceImpl implements ClaimService {
         claim.setTotalAmount(prepared.totalAmount);
         claim.setInvoiceAmount(prepared.invoiceAmount);
         claim.setInvoiceCount(prepared.invoiceCount);
-        // 修改后回到草稿，等待重新提交机审
+        // 修改后回到草稿，等待重新提交审批
         claim.setStatus(ClaimDict.ClaimStatus.DRAFT.getCode());
-        claim.setAuditResult(ClaimDict.AuditResult.NOT_EXECUTED.getCode());
-        claim.setRiskLevel(ClaimDict.RiskLevel.LOW.getCode());
-        claim.setRiskScore(0);
-        claim.setHitRuleCount(0);
-        claim.setAuditSummary("");
         claim.setSubmitTime(null);
-        claim.setAuditTime(null);
         expenseClaimMapper.update(claim);
         saveItemsAndLinkInvoices(id, prepared);
+
+        List<Integer> addedInvoiceIds = new ArrayList<>();
+        for (Invoice inv : prepared.invoices) {
+            if (!oldInvoiceIds.contains(inv.getId())) {
+                addedInvoiceIds.add(inv.getId());
+            }
+        }
+        if (!addedInvoiceIds.isEmpty()) {
+            Integer claimId = id;
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    invoiceService.triggerRecognize(claimId, addedInvoiceIds);
+                }
+            });
+        }
         log.info("修改报销单：id=" + id + "，claimNo=" + claim.getClaimNo()
-                + "，金额=" + claim.getTotalAmount() + "，操作人=" + ThreadLocalUtil.getCurrentUserId());
+                + "，金额=" + claim.getTotalAmount() + "，新关联发票 " + addedInvoiceIds.size()
+                + " 张，操作人=" + ThreadLocalUtil.getCurrentUserId());
         return claim;
     }
 
@@ -194,8 +229,7 @@ public class ClaimServiceImpl implements ClaimService {
     }
 
     @Override
-    @Transactional
-    public InvoiceAuditService.AuditOutcome submit(Integer id) {
+    public ClaimSubmitVo submit(Integer id) {
         ExpenseClaim claim = requireClaim(id);
         assertVisible(claim);
         ClaimDict.ClaimStatus status = DictUtils.find(ClaimDict.ClaimStatus.class, claim.getStatus());
@@ -206,20 +240,104 @@ public class ClaimServiceImpl implements ClaimService {
         if (items.isEmpty()) {
             throw new IllegalArgumentException("请至少添加一条费用明细");
         }
-        InvoiceAuditService.AuditOutcome outcome = invoiceAuditService.audit(claim, items);
-        LocalDateTime now = LocalDateTime.now();
-        claim.setStatus(outcome.getStatus());
-        claim.setAuditResult(outcome.getAuditResult());
-        claim.setRiskLevel(outcome.getRiskLevel());
-        claim.setRiskScore(outcome.getRiskScore());
-        claim.setHitRuleCount(outcome.getHitRuleCount());
-        claim.setAuditSummary(outcome.getAuditSummary());
-        claim.setSubmitTime(now);
-        claim.setAuditTime(now);
+        // 等待异步识别完成并校验发票（校验在事务外执行，避免读不到线程回写的最新结果）
+        waitForInvoiceRecognition(id);
+        List<Invoice> invoices = invoiceMapper.selectByClaimId(id);
+        validateInvoicesBeforeSubmit(claim, invoices);
+
+        // 规则求值：仅按可视化条件执行，全量写入 rule_execute_log；拦截则阻断提交
+        RuleExecuteResult ruleResult = ruleEngineService.execute(claim, items, invoices);
+        if (!ruleResult.getBlockedMessages().isEmpty()) {
+            throw new IllegalArgumentException("规则校验未通过：" + String.join("；", ruleResult.getBlockedMessages()));
+        }
+
+        claim.setStatus(ClaimDict.ClaimStatus.PENDING_APPROVAL.getCode());
+        claim.setSubmitTime(LocalDateTime.now());
         expenseClaimMapper.updateStatus(claim);
-        log.info("提交报销单机审：id=" + id + "，claimNo=" + claim.getClaimNo()
-                + "，状态=" + claim.getStatus() + "，结论=" + outcome.getAuditSummary());
-        return outcome;
+        ClaimSubmitVo vo = new ClaimSubmitVo();
+        vo.setStatus(claim.getStatus());
+        vo.setInvoiceWarnings(buildInvoiceWarnings(claim, invoices));
+        vo.setRuleWarnings(ruleResult.getWarningMessages());
+        log.info("提交报销单：id=" + id + "，claimNo=" + claim.getClaimNo()
+                + "，状态=" + claim.getStatus() + "，规则警告=" + ruleResult.getWarningMessages().size());
+        return vo;
+    }
+
+    /** 等待报销单关联发票的异步识别完成，超时则提示稍后重试 */
+    private void waitForInvoiceRecognition(Integer claimId) {
+        // 兜底：存在待识别发票时补触发一次异步识别（认领幂等）
+        List<Integer> waitingIds = new ArrayList<>();
+        for (Invoice inv : invoiceMapper.selectByClaimId(claimId)) {
+            Integer st = inv.getOcrStatus();
+            if (st == null || st == InvoiceDict.OcrStatus.WAITING.getCode()) {
+                waitingIds.add(inv.getId());
+            }
+        }
+        if (!waitingIds.isEmpty()) {
+            invoiceService.triggerRecognize(claimId, waitingIds);
+        }
+
+        long deadline = System.currentTimeMillis() + INVOICE_RECOGNITION_WAIT_MS;
+        while (true) {
+            boolean pending = false;
+            for (Invoice invoice : invoiceMapper.selectByClaimId(claimId)) {
+                Integer st = invoice.getOcrStatus();
+                if (st == null || st == InvoiceDict.OcrStatus.WAITING.getCode()
+                        || st == InvoiceDict.OcrStatus.PROCESSING.getCode()) {
+                    pending = true;
+                    break;
+                }
+            }
+            if (!pending) {
+                return;
+            }
+            if (System.currentTimeMillis() >= deadline) {
+                throw new IllegalArgumentException("发票仍在识别中，请稍后重新提交");
+            }
+            try {
+                Thread.sleep(500L);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IllegalArgumentException("提交被中断，请稍后重新提交");
+            }
+        }
+    }
+
+    /** 提交审批校验：发票须识别成功（verifyStatus=1），且发票号码未被其他未作废报销单使用 */
+    private void validateInvoicesBeforeSubmit(ExpenseClaim claim, List<Invoice> invoices) {
+        List<String> errors = new ArrayList<>();
+        for (Invoice invoice : invoices) {
+            if (!Objects.equals(invoice.getVerifyStatus(), InvoiceDict.VerifyStatus.PASS.getCode())) {
+                String reason = trim(invoice.getRemark());
+                errors.add("存在识别失败的发票" + (reason.isEmpty() ? "" : "（" + reason + "）")
+                        + "，请核对或移除后重新提交");
+                continue;
+            }
+            String no = recognizedInvoiceNo(invoice);
+            if (no.isEmpty()) {
+                errors.add("存在未识别到发票号码的发票，请核对或移除后重新提交");
+                continue;
+            }
+            ClaimRef other = invoiceMapper.findDuplicateClaim(no, claim.getId());
+            if (other != null) {
+                errors.add("该发票已报销，报销单号：" + other.getClaimNo());
+            }
+        }
+        if (!errors.isEmpty()) {
+            throw new IllegalArgumentException(String.join("；", errors));
+        }
+    }
+
+    /** 从核验说明（发票识别信息）中取发票号码，兜底取发票号码字段 */
+    private static String recognizedInvoiceNo(Invoice invoice) {
+        String verifyRemark = invoice.getVerifyRemark();
+        if (verifyRemark != null) {
+            Matcher matcher = VERIFY_INVOICE_NO.matcher(verifyRemark);
+            if (matcher.find()) {
+                return matcher.group(1);
+            }
+        }
+        return trim(invoice.getInvoiceNo());
     }
 
     @Override
@@ -229,18 +347,11 @@ public class ClaimServiceImpl implements ClaimService {
         assertVisible(claim);
         ClaimDict.ClaimStatus status = DictUtils.find(ClaimDict.ClaimStatus.class, claim.getStatus());
         if (status == null || !status.canWithdraw()) {
-            throw new IllegalArgumentException("仅待机审或待审批的报销单可撤回修改");
+            throw new IllegalArgumentException("仅待审批的报销单可撤回修改");
         }
         claim.setStatus(ClaimDict.ClaimStatus.DRAFT.getCode());
-        claim.setAuditResult(ClaimDict.AuditResult.NOT_EXECUTED.getCode());
-        claim.setRiskLevel(ClaimDict.RiskLevel.LOW.getCode());
-        claim.setRiskScore(0);
-        claim.setHitRuleCount(0);
-        claim.setAuditSummary("");
         claim.setSubmitTime(null);
-        claim.setAuditTime(null);
         expenseClaimMapper.updateStatus(claim);
-        ruleExecuteLogMapper.deleteByClaimId(id);
         log.info("撤回报销单：" + id + "，claimNo=" + claim.getClaimNo()
                 + "，操作人=" + ThreadLocalUtil.getCurrentUserId());
         return claim;
@@ -271,45 +382,6 @@ public class ClaimServiceImpl implements ClaimService {
                 + "，原因=" + why + "，操作人=" + ThreadLocalUtil.getCurrentUserId());
     }
 
-    @Override
-    public ClaimAuditVo auditDetail(Integer id) {
-        ExpenseClaim claim = requireClaim(id);
-        assertVisible(claim);
-        ClaimAuditVo vo = new ClaimAuditVo();
-        vo.setClaimId(claim.getId());
-        vo.setAuditResult(claim.getAuditResult());
-        vo.setRiskLevel(claim.getRiskLevel());
-        vo.setRiskScore(claim.getRiskScore());
-        vo.setHitRuleCount(claim.getHitRuleCount());
-        vo.setAuditSummary(claim.getAuditSummary());
-
-        Map<Integer, Integer> itemNoById = new HashMap<>();
-        for (ExpenseItem item : expenseItemMapper.selectByClaimId(id)) {
-            itemNoById.put(item.getId(), item.getItemNo());
-        }
-        List<ClaimAuditVo.Hit> hits = new ArrayList<>();
-        for (RuleExecuteLog row : ruleExecuteLogMapper.selectHitsByClaimId(id)) {
-            ClaimAuditVo.Hit hit = new ClaimAuditVo.Hit();
-            hit.setId(row.getId());
-            hit.setRuleId(row.getRuleId());
-            hit.setRuleCode(row.getRuleCode());
-            hit.setRuleName(row.getRuleName());
-            hit.setAction(row.getAction());
-            hit.setScore(row.getRiskScore());
-            hit.setTargetType(row.getTargetType());
-            hit.setTargetId(row.getTargetId());
-            if (Objects.equals(row.getTargetType(), 2)) {
-                hit.setTargetNo(itemNoById.get(row.getTargetId()));
-            }
-            hit.setActualValue(row.getActualValue());
-            hit.setExpectValue(row.getExpectValue());
-            hit.setMessage(row.getMessage());
-            hits.add(hit);
-        }
-        vo.setHits(hits);
-        return vo;
-    }
-
     /* ------------------------------ 内部工具 ------------------------------ */
 
     private User requireApplicant() {
@@ -332,7 +404,7 @@ public class ClaimServiceImpl implements ClaimService {
     private void requireEditable(ExpenseClaim claim) {
         ClaimDict.ClaimStatus status = DictUtils.find(ClaimDict.ClaimStatus.class, claim.getStatus());
         if (status == null || !status.isEditable()) {
-            throw new IllegalArgumentException("当前状态不允许修改（仅草稿、机审拦截或审批驳回状态可操作；待审批状态请先撤回）");
+            throw new IllegalArgumentException("当前状态不允许修改（仅草稿或审批驳回状态可操作；待审批状态请先撤回）");
         }
     }
 
@@ -380,18 +452,13 @@ public class ClaimServiceImpl implements ClaimService {
         }
     }
 
-    private Prepared prepareItems(ClaimSaveRequest req, Integer currentClaimId, ExpenseClaim currentClaim) {
+    private Prepared prepareItems(ClaimSaveRequest req) {
         List<ClaimItemRequest> reqItems = req.getItems();
         if (reqItems == null || reqItems.isEmpty()) {
             throw new IllegalArgumentException("请至少添加一条费用明细");
         }
-        Integer userId = ThreadLocalUtil.getCurrentUserId();
-        DataScopeFilter filter = dataScopeService.currentFilter();
         List<ExpenseItem> items = new ArrayList<>();
-        Map<Integer, Invoice> linked = new LinkedHashMap<>();
-        Set<Integer> seenInvoiceIds = new LinkedHashSet<>();
         BigDecimal totalAmount = BigDecimal.ZERO;
-        BigDecimal invoiceAmount = BigDecimal.ZERO;
 
         for (int i = 0; i < reqItems.size(); i++) {
             int row = i + 1;
@@ -417,10 +484,6 @@ public class ClaimServiceImpl implements ClaimService {
             tax = tax.setScale(2, RoundingMode.HALF_UP);
             String city = limit(trim(r.getCity()), 64, "第 " + row + " 行发生城市");
             String description = limit(trim(r.getDescription()), 255, "第 " + row + " 行费用说明");
-            int invoiceId = r.getInvoiceId() == null ? 0 : r.getInvoiceId();
-            if (invoiceId < 0) {
-                throw new IllegalArgumentException("第 " + row + " 行关联发票无效");
-            }
 
             ExpenseItem item = new ExpenseItem();
             item.setItemNo(row);
@@ -430,8 +493,8 @@ public class ClaimServiceImpl implements ClaimService {
             item.setTaxAmount(tax);
             item.setCity(city);
             item.setDescription(description);
-            item.setInvoiceId(invoiceId);
-            // 快照字段默认值（NOT NULL 列）
+            // 历史快照列保留默认值，发票改为报销单级关联
+            item.setInvoiceId(0);
             item.setInvoiceNo("");
             item.setInvoiceCode("");
             item.setInvoiceType(0);
@@ -446,62 +509,58 @@ public class ClaimServiceImpl implements ClaimService {
             item.setOcrConfidence(BigDecimal.ZERO);
             item.setVerifyStatus(0);
 
-            if (invoiceId > 0) {
-                if (!seenInvoiceIds.add(invoiceId)) {
-                    throw new IllegalArgumentException("同一张发票不能重复关联到多条明细");
-                }
-                Invoice inv = invoiceMapper.findById(invoiceId);
-                if (inv == null) {
-                    throw new IllegalArgumentException("第 " + row + " 行关联的发票不存在");
-                }
-                if (!filter.isAll() && !Objects.equals(inv.getUploaderId(), userId)) {
-                    throw new ForbiddenException("无权使用第 " + row + " 行所选发票（不在当前用户数据权限范围内）");
-                }
-                boolean linkedToThis = currentClaimId != null && Objects.equals(inv.getClaimId(), currentClaimId);
-                boolean linkedToOther = inv.getClaimId() != null && inv.getClaimId() > 0 && !linkedToThis;
-                if (linkedToOther) {
-                    throw new IllegalArgumentException("发票 " + displayInvoiceNo(inv) + " 已被其他报销单使用");
-                }
-                if (!linkedToThis && inv.getUseFlag() != null && inv.getUseFlag() != 0) {
-                    throw new IllegalArgumentException("发票 " + displayInvoiceNo(inv) + " 已被使用或作废");
-                }
-                snapshotInvoice(item, inv);
-                linked.put(invoiceId, inv);
-                invoiceAmount = invoiceAmount.add(nvl(inv.getTotalAmount()));
-            } else {
-                String manualNo = trim(r.getInvoiceNo());
-                if (manualNo.length() > 32) {
-                    throw new IllegalArgumentException("第 " + row + " 行发票号码不能超过 32 个字符");
-                }
-                item.setInvoiceNo(manualNo);
-            }
             totalAmount = totalAmount.add(amount);
             items.add(item);
         }
 
         Prepared prepared = new Prepared();
         prepared.items = items;
-        prepared.invoices = new ArrayList<>(linked.values());
         prepared.totalAmount = totalAmount.setScale(2, RoundingMode.HALF_UP);
-        prepared.invoiceAmount = invoiceAmount.setScale(2, RoundingMode.HALF_UP);
-        prepared.invoiceCount = linked.size();
         return prepared;
     }
 
-    private void snapshotInvoice(ExpenseItem item, Invoice inv) {
-        item.setInvoiceNo(inv.getInvoiceNo() == null ? "" : inv.getInvoiceNo());
-        item.setInvoiceCode(inv.getInvoiceCode() == null ? "" : inv.getInvoiceCode());
-        item.setInvoiceType(inv.getInvoiceType() == null ? 0 : inv.getInvoiceType());
-        item.setInvoiceDate(inv.getInvoiceDate());
-        item.setSellerName(inv.getSellerName() == null ? "" : inv.getSellerName());
-        item.setSellerTaxNo(inv.getSellerTaxNo() == null ? "" : inv.getSellerTaxNo());
-        item.setBuyerName(inv.getBuyerName() == null ? "" : inv.getBuyerName());
-        item.setInvoiceAmount(nvl(inv.getTotalAmount()));
-        item.setInvoiceTaxAmount(nvl(inv.getTaxAmount()));
-        item.setCheckCode(inv.getCheckCode() == null ? "" : inv.getCheckCode());
-        item.setOcrStatus(inv.getOcrStatus() == null ? 0 : inv.getOcrStatus());
-        item.setOcrConfidence(nvl(inv.getOcrConfidence()));
-        item.setVerifyStatus(inv.getVerifyStatus() == null ? 0 : inv.getVerifyStatus());
+    /** 校验并加载报销单关联的发票列表 */
+    private List<Invoice> prepareInvoices(List<Integer> invoiceIds, Integer currentClaimId) {
+        if (invoiceIds == null || invoiceIds.isEmpty()) {
+            return new ArrayList<>();
+        }
+        Integer userId = ThreadLocalUtil.getCurrentUserId();
+        DataScopeFilter filter = dataScopeService.currentFilter();
+        List<Invoice> invoices = new ArrayList<>();
+        Set<Integer> seen = new LinkedHashSet<>();
+        for (Integer invoiceId : invoiceIds) {
+            if (invoiceId == null || invoiceId <= 0) {
+                throw new IllegalArgumentException("关联发票无效");
+            }
+            if (!seen.add(invoiceId)) {
+                throw new IllegalArgumentException("同一张发票不能重复关联");
+            }
+            Invoice inv = invoiceMapper.findById(invoiceId);
+            if (inv == null) {
+                throw new IllegalArgumentException("关联的发票不存在");
+            }
+            if (!filter.isAll() && !Objects.equals(inv.getUploaderId(), userId)) {
+                throw new ForbiddenException("无权使用所选发票（不在当前用户数据权限范围内）");
+            }
+            boolean linkedToThis = currentClaimId != null && Objects.equals(inv.getClaimId(), currentClaimId);
+            boolean linkedToOther = inv.getClaimId() != null && inv.getClaimId() > 0 && !linkedToThis;
+            if (linkedToOther) {
+                throw new IllegalArgumentException("发票 " + displayInvoiceNo(inv) + " 已被其他报销单使用");
+            }
+            if (!linkedToThis && inv.getUseFlag() != null && inv.getUseFlag() != 0) {
+                throw new IllegalArgumentException("发票 " + displayInvoiceNo(inv) + " 已被使用或作废");
+            }
+            invoices.add(inv);
+        }
+        return invoices;
+    }
+
+    private BigDecimal sumInvoiceAmount(List<Invoice> invoices) {
+        BigDecimal sum = BigDecimal.ZERO;
+        for (Invoice invoice : invoices) {
+            sum = sum.add(nvl(invoice.getTotalAmount()));
+        }
+        return sum.setScale(2, RoundingMode.HALF_UP);
     }
 
     private void saveItemsAndLinkInvoices(Integer claimId, Prepared prepared) {
@@ -513,7 +572,52 @@ public class ClaimServiceImpl implements ClaimService {
             if (invoiceMapper.linkToClaim(invoice.getId(), claimId) != 1) {
                 throw new IllegalArgumentException("发票 " + displayInvoiceNo(invoice) + " 已被其他报销单使用");
             }
+            int duplicateFlag = 0;
+            if (invoice.getInvoiceNo() != null && !invoice.getInvoiceNo().isBlank()
+                    && invoiceMapper.countOtherActiveUsage(invoice.getInvoiceNo(), claimId) > 0) {
+                duplicateFlag = 1;
+            }
+            invoiceMapper.updateDuplicateFlag(invoice.getId(), duplicateFlag);
         }
+    }
+
+    /** 提交审批时的发票提示：识别失败或已被其他报销单使用（不拦截提交） */
+    private List<String> buildInvoiceWarnings(ExpenseClaim claim, List<Invoice> invoices) {
+        List<String> warnings = new ArrayList<>();
+        for (Invoice invoice : invoices) {
+            String no = invoice.getInvoiceNo() == null ? "" : invoice.getInvoiceNo().trim();
+            String label = no.isEmpty() ? "发票#" + invoice.getId() : "发票 " + no;
+            if (invoice.getOcrStatus() == null || invoice.getOcrStatus() != 2) {
+                String reason = invoice.getRemark() == null || invoice.getRemark().isBlank()
+                        ? "请核对发票原件" : invoice.getRemark();
+                warnings.add(label + " 识别失败：" + reason);
+            }
+            if (!no.isEmpty()) {
+                ClaimRef other = invoiceMapper.findDuplicateClaim(no, claim.getId());
+                if (other != null) {
+                    warnings.add("发票号码 " + no + " 已被报销单 " + other.getClaimNo() + " 使用，疑似重复报销");
+                }
+            }
+        }
+        return warnings;
+    }
+
+    private ClaimInvoiceVo toInvoiceVo(Invoice invoice) {
+        ClaimInvoiceVo vo = new ClaimInvoiceVo();
+        vo.setId(invoice.getId());
+        vo.setInvoiceNo(invoice.getInvoiceNo());
+        vo.setInvoiceType(invoice.getInvoiceType());
+        vo.setInvoiceDate(invoice.getInvoiceDate());
+        vo.setOcrStatus(invoice.getOcrStatus());
+        vo.setOcrConfidence(invoice.getOcrConfidence());
+        vo.setVerifyStatus(invoice.getVerifyStatus());
+        vo.setDuplicateFlag(invoice.getDuplicateFlag());
+        vo.setRemark(invoice.getRemark());
+        return vo;
+    }
+
+    private static String displayInvoiceNo(Invoice inv) {
+        return inv.getInvoiceNo() == null || inv.getInvoiceNo().isBlank() ? "#" + inv.getId() : inv.getInvoiceNo();
     }
 
     private String nextClaimNo() {
@@ -528,10 +632,6 @@ public class ClaimServiceImpl implements ClaimService {
             }
         }
         return prefix + String.format("%04d", seq);
-    }
-
-    private static String displayInvoiceNo(Invoice inv) {
-        return inv.getInvoiceNo() == null || inv.getInvoiceNo().isBlank() ? "#" + inv.getId() : inv.getInvoiceNo();
     }
 
     private static BigDecimal nvl(BigDecimal value) {

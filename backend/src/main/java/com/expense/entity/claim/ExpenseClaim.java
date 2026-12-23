@@ -15,13 +15,10 @@ import java.time.LocalDateTime;
  * 报销单主表 expense_claim
  * <pre>
  * 流程状态机：
- *   0草稿 --提交--> 1待机审 --规则拦截--> 2机审拦截
- *                              |--通过/警告--> 3待审批 --> 4审批中 --> 5审批通过 --> 7已支付
- *                                                         |--驳回--> 6审批驳回
+ *   0草稿 --提交--> 3待审批 --> 4审批中 --> 5审批通过 --> 7已支付
+ *                              |--驳回--> 6审批驳回
  *   任何非支付态 -> 8已作废
  * </pre>
- * <p>auditResult / riskLevel / hitRuleCount / auditSummary 为规则引擎结论的冗余落库，
- * 避免列表页每次回查 rule_execute_log。</p>
  */
 @Data
 @NoArgsConstructor
@@ -63,23 +60,8 @@ public class ExpenseClaim extends BaseEntity {
     /** 发票张数 */
     private Integer invoiceCount;
 
-    /** 状态：0草稿 1待机审 2机审拦截 3待审批 4审批中 5审批通过 6审批驳回 7已支付 8已作废 */
+    /** 状态：0草稿 3待审批 4审批中 5审批通过 6审批驳回 7已支付 8已作废 */
     private Integer status;
-
-    /** 机审结论：0未执行 1通过 2通过但有警告 3拦截 */
-    private Integer auditResult;
-
-    /** 风险等级：1低 2中 3高 */
-    private Integer riskLevel;
-
-    /** 风险评分（命中规则分值累加） */
-    private Integer riskScore;
-
-    /** 命中规则条数 */
-    private Integer hitRuleCount;
-
-    /** 机审结论摘要 */
-    private String auditSummary;
 
     /** 当前审批节点序号，0表示未进入审批 */
     private Integer currentNodeNo;
@@ -90,10 +72,6 @@ public class ExpenseClaim extends BaseEntity {
     /** 提交时间 */
     @JsonFormat(pattern = "yyyy-MM-dd HH:mm:ss")
     private LocalDateTime submitTime;
-
-    /** 机审完成时间 */
-    @JsonFormat(pattern = "yyyy-MM-dd HH:mm:ss")
-    private LocalDateTime auditTime;
 
     /** 审批结束时间 */
     @JsonFormat(pattern = "yyyy-MM-dd HH:mm:ss")

@@ -22,8 +22,7 @@ public interface ExpenseClaimMapper {
     String PAGE_COLUMNS = """
             c.id, c.claim_no, c.applicant_id, c.applicant_name, c.dept_id, c.company_id,
             c.claim_type, c.title, c.reason, c.total_amount, c.invoice_amount, c.invoice_count,
-            c.status, c.audit_result, c.risk_level, c.risk_score, c.hit_rule_count, c.audit_summary,
-            c.submit_time, c.audit_time, c.finish_time, c.pay_time, c.pay_amount, c.remark, c.create_time
+            c.status, c.submit_time, c.finish_time, c.pay_time, c.pay_amount, c.remark, c.create_time
             """;
 
     /** 列表筛选条件：page 与 count 共用 */
@@ -76,14 +75,14 @@ public interface ExpenseClaimMapper {
     @Insert("""
             insert into expense_claim(
                 claim_no, applicant_id, applicant_name, dept_id, company_id, claim_type,
-                title, reason, total_amount, invoice_amount, invoice_count, status, audit_result, risk_level,
-                risk_score, hit_rule_count, audit_summary, current_node_no, current_approver_id, submit_time,
-                audit_time, finish_time, pay_time, pay_amount, remark, create_time, update_time
+                title, reason, total_amount, invoice_amount, invoice_count, status, current_node_no,
+                current_approver_id, submit_time, finish_time, pay_time, pay_amount, remark, create_time,
+                update_time
             ) values(
                 #{claimNo}, #{applicantId}, #{applicantName}, #{deptId}, #{companyId}, #{claimType},
-                #{title}, #{reason}, #{totalAmount}, #{invoiceAmount}, #{invoiceCount}, #{status}, #{auditResult},
-                #{riskLevel}, #{riskScore}, #{hitRuleCount}, #{auditSummary}, #{currentNodeNo}, #{currentApproverId},
-                #{submitTime}, #{auditTime}, #{finishTime}, #{payTime}, #{payAmount}, #{remark}, now(), now()
+                #{title}, #{reason}, #{totalAmount}, #{invoiceAmount}, #{invoiceCount}, #{status},
+                #{currentNodeNo}, #{currentApproverId}, #{submitTime}, #{finishTime}, #{payTime}, #{payAmount},
+                #{remark}, now(), now()
             )
             """)
     @Options(useGeneratedKeys = true, keyProperty = "id")
@@ -109,13 +108,7 @@ public interface ExpenseClaimMapper {
                 invoice_amount = #{invoiceAmount},
                 invoice_count = #{invoiceCount},
                 status = #{status},
-                audit_result = #{auditResult},
-                risk_level = #{riskLevel},
-                risk_score = #{riskScore},
-                hit_rule_count = #{hitRuleCount},
-                audit_summary = #{auditSummary},
                 submit_time = #{submitTime},
-                audit_time = #{auditTime},
                 finish_time = #{finishTime},
                 pay_time = #{payTime},
                 pay_amount = #{payAmount},
@@ -131,17 +124,11 @@ public interface ExpenseClaimMapper {
             """)
     int logicalDelete(Integer id);
 
-    /** 单据状态变更（提交机审 / 作废） */
+    /** 单据状态变更（提交审批 / 撤回 / 作废） */
     @Update("""
             update expense_claim
             set status = #{status},
-                audit_result = #{auditResult},
-                risk_level = #{riskLevel},
-                risk_score = #{riskScore},
-                hit_rule_count = #{hitRuleCount},
-                audit_summary = #{auditSummary},
                 submit_time = #{submitTime},
-                audit_time = #{auditTime},
                 remark = #{remark},
                 update_time = now()
             where id = #{id} and data_delete_flag = 0

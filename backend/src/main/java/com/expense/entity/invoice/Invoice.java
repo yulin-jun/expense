@@ -14,9 +14,9 @@ import java.time.LocalDateTime;
 
 /**
  * 发票表 invoice
- * <p>发票池 / 识别结果结构化主体，独立于报销单：一张发票可先入库，之后被某张报销单引用。</p>
+ * <p>发票随报销单在保存/提交时上传，仅识别发票号码、类型、开票日期；一张报销单可关联多张发票。</p>
  * <p>核验口径：系统不具备税局验真接口，业务上以"OCR 识别成功"作为"发票核验通过"，
- * 故 ocrStatus=2 时同事务将 verifyStatus 置 1；字段独立保留以便后续接入验真接口。</p>
+ * 故识别成功时由后台线程回写 verifyStatus=1、verifyRemark=识别信息；提交审批时按此字段校验。</p>
  */
 @Data
 @NoArgsConstructor
@@ -25,7 +25,7 @@ import java.time.LocalDateTime;
 @ToString(callSuper = true)
 public class Invoice extends BaseEntity {
 
-    /** 发票号码（唯一，用于重复报销校验；未识别成功时为null） */
+    /** 发票号码（用于重复报销校验；未识别成功时为null） */
     private String invoiceNo;
 
     /** 发票代码 */
@@ -84,14 +84,14 @@ public class Invoice extends BaseEntity {
     @JsonFormat(pattern = "yyyy-MM-dd HH:mm:ss")
     private LocalDateTime ocrTime;
 
-    /** 核验状态：0未核验 1核验通过 2核验失败（识别成功即核验通过） */
+    /** 核验状态（发票识别结果）：0未核验（识别中/识别失败） 1核验通过（识别成功） */
     private Integer verifyStatus;
 
     /** 核验时间 */
     @JsonFormat(pattern = "yyyy-MM-dd HH:mm:ss")
     private LocalDateTime verifyTime;
 
-    /** 核验说明 */
+    /** 发票识别信息：发票号码、类型、开票日期；识别失败时为失败原因 */
     private String verifyRemark;
 
     /** 当前关联报销单ID，0表示未报销 */

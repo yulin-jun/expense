@@ -17,8 +17,4 @@ public class ClaimItemRequest {
     private BigDecimal taxAmount;
     private String city;
     private String description;
-    /** 关联发票池 ID，0 表示无票 */
-    private Integer invoiceId;
-    /** 手工发票号（仅无池内发票时保留） */
-    private String invoiceNo;
 }

@@ -15,4 +15,6 @@ public class ClaimSaveRequest {
     /** 前端汇总金额，仅作参考，后端按明细重算 */
     private BigDecimal totalAmount;
     private List<ClaimItemRequest> items;
+    /** 关联发票 ID 列表，支持一张报销单关联多张发票 */
+    private List<Integer> invoiceIds;
 }

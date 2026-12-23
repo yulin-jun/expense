@@ -19,19 +19,4 @@ public class ClaimItemVo {
     private BigDecimal taxAmount;
     private String city;
     private String description;
-    private Integer invoiceId;
-    private String invoiceNo;
-    private String invoiceCode;
-    private Integer invoiceType;
-    @JsonFormat(pattern = "yyyy-MM-dd")
-    private LocalDate invoiceDate;
-    private String sellerName;
-    private String sellerTaxNo;
-    private String buyerName;
-    private BigDecimal invoiceAmount;
-    private BigDecimal invoiceTaxAmount;
-    private String checkCode;
-    private Integer ocrStatus;
-    private BigDecimal ocrConfidence;
-    private Integer verifyStatus;
 }
