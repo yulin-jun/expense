@@ -1,7 +1,7 @@
 package com.expense.security;
 
 import com.expense.exception.ForbiddenException;
-import com.expense.mapper.PermissionMapper;
+import com.expense.mapper.system.PermissionMapper;
 import com.expense.utils.ThreadLocalUtil;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;

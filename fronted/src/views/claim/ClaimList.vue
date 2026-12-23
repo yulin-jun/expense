@@ -123,29 +123,13 @@
           </template>
         </el-table-column>
 
-        <el-table-column label="机审结论" width="120" align="center">
-          <template #default="{ row }">
-            <el-tag :type="auditResultType(row.auditResult)" size="small" effect="plain">
-              {{ dictStore.label('AuditResult', row.auditResult) }}
-            </el-tag>
-          </template>
-        </el-table-column>
-
-        <el-table-column label="风险等级" width="100" align="center">
-          <template #default="{ row }">
-            <el-tag :type="riskLevelType(row.riskLevel)" size="small" effect="plain">
-              {{ dictStore.label('RiskLevel', row.riskLevel) }}
-            </el-tag>
-          </template>
-        </el-table-column>
-
         <el-table-column label="提交时间" width="160" align="center">
           <template #default="{ row }">
             <span class="text-small">{{ formatDate(row.submitTime, true) }}</span>
           </template>
         </el-table-column>
 
-        <el-table-column label="操作" width="230" align="center" fixed="right">
+        <el-table-column label="操作" width="270" align="center" fixed="right">
           <template #default="{ row }">
             <el-button link type="primary" size="small" @click="openDetail(row)">详情</el-button>
             <el-button
@@ -164,7 +148,7 @@
               size="small"
               @click="handleSubmit(row)"
             >
-              提交
+              提交审批
             </el-button>
             <el-button
               v-if="isClaimWithdrawable(row.status) && canSubmit"
@@ -225,12 +209,10 @@ import { useDictStore } from '@/stores/dict'
 import { useUserStore } from '@/stores/user'
 import { formatAmount, formatDate, formatNumber, sumAmount } from '@/utils/format'
 import {
-  auditResultType,
   claimStatusType,
   isClaimEditable,
   isClaimFinished,
-  isClaimWithdrawable,
-  riskLevelType
+  isClaimWithdrawable
 } from '@/utils/status'
 
 const router = useRouter()
@@ -299,27 +281,37 @@ function openDetail(row) {
 async function handleSubmit(row) {
   try {
     await ElMessageBox.confirm(
-      `提交后系统将自动执行规则机审，命中拦截规则将退回修改。确认提交「${row.claimNo}」？`,
-      '提交报销单',
-      { type: 'warning', confirmButtonText: '提交', cancelButtonText: '取消' }
+      `提交后「${row.claimNo}」将进入待审批，确认提交审批？`,
+      '提交审批',
+      { type: 'warning', confirmButtonText: '提交审批', cancelButtonText: '取消' }
     )
   } catch {
     return
   }
 
   try {
-    await submitClaim(row.id)
-    ElMessage.success('已提交，正在执行机审')
+    const result = await submitClaim(row.id)
+    const tips = []
+    if (Array.isArray(result?.invoiceWarnings)) tips.push(...result.invoiceWarnings)
+    if (Array.isArray(result?.ruleWarnings)) tips.push(...result.ruleWarnings)
+    if (tips.length) {
+      await ElMessageBox.alert(
+        tips.join('；'),
+        '提交提示',
+        { type: 'warning', confirmButtonText: '知道了' }
+      ).catch(() => {})
+    }
+    ElMessage.success('已提交审批，等待审批')
     loadClaims()
   } catch (error) {
-    showError(error, '提交失败')
+    showError(error, '提交审批失败')
   }
 }
 
 async function handleWithdraw(row) {
   try {
     await ElMessageBox.confirm(
-      `撤回后「${row.claimNo}」将回到草稿状态，可修改明细并重新提交机审，确认撤回？`,
+      `撤回后「${row.claimNo}」将回到草稿状态，可修改明细并重新提交，确认撤回？`,
       '撤回报销单',
       { type: 'warning', confirmButtonText: '撤回', cancelButtonText: '取消' }
     )

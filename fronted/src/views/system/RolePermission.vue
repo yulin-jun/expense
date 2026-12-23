@@ -155,6 +155,7 @@ const GROUP_LABELS = {
   claim: '报销单',
   invoice: '发票',
   rule: '规则引擎',
+  flow: '流程配置',
   company: '机构部门',
   user: '用户与权限',
   report: '报表'

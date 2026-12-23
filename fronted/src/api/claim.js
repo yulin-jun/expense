@@ -25,7 +25,7 @@ export function pageClaims(params) {
 }
 
 /**
- * 报销单详情（含明细与发票快照）
+ * 报销单详情（含费用明细与关联发票列表）
  * @param {number} id
  */
 export function getClaim(id) {
@@ -34,7 +34,7 @@ export function getClaim(id) {
 
 /**
  * 新建报销单（草稿）
- * @param {object} data 主表字段 + items 明细数组
+ * @param {object} data 主表字段 + items 明细数组 + invoiceIds 关联发票ID数组
  */
 export function createClaim(data) {
   return request.post('/claim', data)
@@ -50,15 +50,16 @@ export function updateClaim(id, data) {
 }
 
 /**
- * 提交审批：草稿(0) -> 待机审(1)，由后端触发规则引擎
+ * 提交审批：草稿(0) -> 待审批(3)
+ * 后端会等待关联发票异步识别完成（最长约 20 秒）并校验发票，超时时间放宽
  * @param {number} id
  */
 export function submitClaim(id) {
-  return request.post(`/claim/${id}/submit`)
+  return request.post(`/claim/${id}/submit`, null, { timeout: 60000 })
 }
 
 /**
- * 撤回提交：待机审(1) / 待审批(3) -> 草稿(0)，撤回后可修改并重新提交
+ * 撤回提交：待审批(3) -> 草稿(0)，撤回后可修改并重新提交
  * @param {number} id
  */
 export function withdrawClaim(id) {
@@ -82,10 +83,3 @@ export function deleteClaim(id) {
   return request.delete(`/claim/${id}`)
 }
 
-/**
- * 机审结论与命中规则明细
- * @param {number} id
- */
-export function getAuditResult(id) {
-  return request.get(`/claim/${id}/audit`)
-}

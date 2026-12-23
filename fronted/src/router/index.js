@@ -65,17 +65,7 @@ const routes = [
         path: 'approval/todo',
         name: 'ApprovalTodo',
         component: () => import('@/views/approval/ApprovalTodo.vue'),
-        meta: { title: '待我审批', icon: 'Stamp' }
-      },
-      {
-        path: 'invoice',
-        name: 'InvoicePool',
-        component: () => import('@/views/invoice/InvoicePool.vue'),
-        meta: {
-          title: '发票池',
-          icon: 'Tickets',
-          permission: 'invoice:view'
-        }
+        meta: { title: '报销处理', icon: 'Stamp' }
       },
       {
         path: 'company',
@@ -89,26 +79,30 @@ const routes = [
       },
       {
         path: 'standard',
-        name: 'StandardList',
-        component: () => import('@/views/Placeholder.vue'),
-        meta: {
-          title: '费用标准',
-          icon: 'Coin',
-          module: 'standard',
-          desc: '住宿、餐饮、交通等限额标准，按「报销类型 + 费用类型 + 职级 + 城市级别」匹配。',
-          tables: ['expense_standard']
-        }
+        redirect: '/rule',
+        meta: { hidden: true }
       },
       {
         path: 'rule',
         name: 'RuleList',
-        component: () => import('@/views/Placeholder.vue'),
+        component: () => import('@/views/rule/RuleList.vue'),
         meta: {
           title: '规则引擎',
           icon: 'SetUp',
-          module: 'rule',
-          desc: '机审规则与条件表达式配置、风险分值设置，以及规则执行日志追溯。',
-          tables: ['rule', 'rule_condition', 'rule_execute_log']
+          permission: 'rule:view'
+        }
+      },
+      {
+        path: 'flow',
+        name: 'FlowConfig',
+        component: () => import('@/views/Placeholder.vue'),
+        meta: {
+          title: '流程配置',
+          icon: 'Connection',
+          permission: 'flow:view',
+          module: 'flow',
+          desc: '维护报销审批流程节点：按流程编码配置审批链、审批人类型与取值、节点生效条件、是否允许驳回与超时提醒。',
+          tables: ['flow_node', 'approval_record']
         }
       },
       {

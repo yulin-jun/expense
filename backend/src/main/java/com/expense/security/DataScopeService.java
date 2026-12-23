@@ -1,13 +1,13 @@
 package com.expense.security;
 
-import com.expense.dto.DeptOption;
-import com.expense.entity.Department;
-import com.expense.entity.Role;
-import com.expense.entity.User;
-import com.expense.mapper.CompanyMapper;
-import com.expense.mapper.DepartmentMapper;
-import com.expense.mapper.RoleMapper;
-import com.expense.mapper.UserMapper;
+import com.expense.dto.org.DeptOption;
+import com.expense.entity.org.Department;
+import com.expense.entity.system.Role;
+import com.expense.entity.system.User;
+import com.expense.mapper.org.CompanyMapper;
+import com.expense.mapper.org.DepartmentMapper;
+import com.expense.mapper.system.RoleMapper;
+import com.expense.mapper.system.UserMapper;
 import com.expense.utils.ThreadLocalUtil;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;

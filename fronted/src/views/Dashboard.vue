@@ -6,8 +6,8 @@
         <p class="welcome-date">{{ today }}</p>
         <h1>{{ greeting }}，{{ userStore.displayName }}</h1>
         <p class="welcome-desc">
-          这里可以提交报销单、跟踪审批进度。报销单提交后将自动执行规则机审，
-          命中拦截规则的单据需先处理问题项才能进入审批。
+          这里可以新建报销单、跟踪审批进度。报销单保存后由后台识别发票，
+          可在“我的报销”中提交审批并查看单据状态与审批进度。
         </p>
         <div class="welcome-actions">
           <el-button type="primary" :icon="Plus" @click="router.push('/claim/create')">
@@ -89,20 +89,6 @@
               </div>
             </div>
 
-            <div class="dict-item">
-              <span class="text-small text-muted">机审结论 AuditResult</span>
-              <div class="tag-row">
-                <el-tag
-                  v-for="item in dictStore.options('AuditResult')"
-                  :key="item.code"
-                  size="small"
-                  :type="auditTagType(item.code)"
-                  effect="light"
-                >
-                  {{ item.label }}
-                </el-tag>
-              </div>
-            </div>
           </div>
         </div>
       </section>
@@ -154,7 +140,6 @@ import {
   Plus,
   SetUp,
   Stamp,
-  Tickets
 } from '@element-plus/icons-vue'
 
 import { useDictStore } from '@/stores/dict'
@@ -199,23 +184,15 @@ const entries = [
   },
   {
     path: '/approval/todo',
-    title: '待我审批',
-    desc: '处理待办审批任务',
+    title: '报销处理',
+    desc: '处理待办报销与审批任务',
     icon: Stamp,
     bg: '#fff3e6',
     color: '#d97706'
-  },
-  {
-    path: '/invoice',
-    title: '发票池',
-    desc: '发票识别结果与查重',
-    icon: Tickets,
-    bg: '#f0ecff',
-    color: '#6d4aff'
   }
 ]
 
-/** 主流程节点：草稿 → 机审 → 审批 → 支付 */
+/** 主流程节点：草稿 → 审批 → 支付 */
 const flowSteps = computed(() => {
   const options = dictStore.options('ClaimStatus')
   const pick = (code, hint) => {
@@ -225,7 +202,6 @@ const flowSteps = computed(() => {
 
   return [
     pick(0, '暂存待提交'),
-    pick(1, '规则引擎自动校验'),
     pick(3, '进入审批链路'),
     pick(5, '审批全部通过'),
     pick(7, '财务完成付款')
@@ -237,17 +213,10 @@ const apiStatus = [
   { name: '数据字典', path: '/dict/all', ready: true },
   { name: '权限与角色', path: '/role/** · /permission/**', ready: true },
   { name: '报销单', path: '/claim/**', ready: true },
-  { name: '审批中心', path: '/approval/**', ready: false },
-  { name: '发票与 OCR', path: '/invoice/**', ready: true },
-  { name: '公司 / 标准 / 规则', path: '/company · /standard · /rule', ready: false }
+  { name: '报销处理', path: '/approval/**', ready: false },
+  { name: '规则引擎 / 费用标准', path: '/rule', ready: true },
+  { name: '公司 / 流程配置', path: '/company · /flow', ready: false }
 ]
-
-const auditTagType = (code) => {
-  if (code === 1) return 'success'
-  if (code === 2) return 'warning'
-  if (code === 3) return 'danger'
-  return 'info'
-}
 
 /** 字典同步状态标签：ready/loading/error 三态，避免把失败显示成可用 */
 const dictState = computed(() => {

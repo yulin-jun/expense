@@ -177,12 +177,9 @@ CREATE TABLE `role_permission` (
 -- ------------------------------------------------------------------------------------
 -- 7. 报销单主表（报销申请单头）
 --    流程状态机：
---      0草稿 --提交--> 1待机审 --规则拦截--> 2机审拦截
---                                 |--通过/警告--> 3待审批 --> 4审批中 --> 5审批通过 --> 7已支付
---                                                            |--驳回--> 6审批驳回
+--      0草稿 --提交--> 3待审批 --> 4审批中 --> 5审批通过 --> 7已支付
+--                                 |--驳回--> 6审批驳回
 --      任何非支付态 -> 8已作废
---    audit_result / risk_level / hit_rule_count 为规则引擎结论的冗余落库，
---    避免列表页每次回查 rule_execute_log
 -- ------------------------------------------------------------------------------------
 CREATE TABLE `expense_claim` (
   `id`                  int unsigned NOT NULL AUTO_INCREMENT          COMMENT '主键',
@@ -197,16 +194,10 @@ CREATE TABLE `expense_claim` (
   `total_amount`        decimal(14,2) NOT NULL DEFAULT 0.00           COMMENT '报销总金额（明细汇总）',
   `invoice_amount`      decimal(14,2) NOT NULL DEFAULT 0.00           COMMENT '发票合计金额（识别结果汇总）',
   `invoice_count`       int          NOT NULL DEFAULT 0               COMMENT '发票张数',
-  `status`              tinyint      NOT NULL DEFAULT 0               COMMENT '状态：0草稿 1待机审 2机审拦截 3待审批 4审批中 5审批通过 6审批驳回 7已支付 8已作废',
-  `audit_result`        tinyint      NOT NULL DEFAULT 0               COMMENT '机审结论：0未执行 1通过 2通过但有警告 3拦截',
-  `risk_level`          tinyint      NOT NULL DEFAULT 1               COMMENT '风险等级：1低 2中 3高',
-  `risk_score`          int          NOT NULL DEFAULT 0               COMMENT '风险评分（命中规则分值累加）',
-  `hit_rule_count`      int          NOT NULL DEFAULT 0               COMMENT '命中规则条数',
-  `audit_summary`       varchar(500) NOT NULL DEFAULT ''              COMMENT '机审结论摘要',
+  `status`              tinyint      NOT NULL DEFAULT 0               COMMENT '状态：0草稿 3待审批 4审批中 5审批通过 6审批驳回 7已支付 8已作废',
   `current_node_no`     int          NOT NULL DEFAULT 0               COMMENT '当前审批节点序号，0表示未进入审批',
   `current_approver_id` int unsigned NOT NULL DEFAULT 0               COMMENT '当前待审批人用户ID',
   `submit_time`         datetime     DEFAULT NULL                     COMMENT '提交时间',
-  `audit_time`          datetime     DEFAULT NULL                     COMMENT '机审完成时间',
   `finish_time`         datetime     DEFAULT NULL                     COMMENT '审批结束时间',
   `pay_time`            datetime     DEFAULT NULL                     COMMENT '付款时间',
   `pay_amount`          decimal(14,2) NOT NULL DEFAULT 0.00           COMMENT '实际付款金额',
@@ -257,7 +248,7 @@ CREATE TABLE `expense_item` (
   `check_code`          varchar(32)  NOT NULL DEFAULT ''              COMMENT '【快照】校验码',
   `ocr_status`          tinyint      NOT NULL DEFAULT 0               COMMENT '【快照】识别状态：0未识别 1识别中 2识别成功 3识别失败',
   `ocr_confidence`      decimal(5,2) NOT NULL DEFAULT 0.00            COMMENT '【快照】识别置信度 0-100',
-  `verify_status`       tinyint      NOT NULL DEFAULT 0               COMMENT '【快照】核验状态：0未核验 1核验通过 2核验失败（识别成功即视为核验通过）',
+  `verify_status`       tinyint      NOT NULL DEFAULT 0               COMMENT '【快照】核验状态：0未核验 1核验通过（识别成功即视为核验通过）',
   `data_delete_flag`    tinyint      NOT NULL DEFAULT 0               COMMENT '删除标记：0正常 1已删除',
   `create_time`         datetime     NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
   `update_time`         datetime     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
@@ -304,14 +295,14 @@ CREATE TABLE `expense_standard` (
 -- =====================================================================================
 
 -- ------------------------------------------------------------------------------------
--- 10. 发票表（发票池 / 识别结果结构化主体）
+-- 10. 发票表（随报销单在保存/提交时上传，仅识别发票号码、发票类型、开票日期）
 --     核验说明：系统不具备税局验真接口，业务上以"OCR 识别成功"作为"发票核验通过"，
---     故 ocr_status=2 时同事务将 verify_status 置 1；字段独立保留以便后续接入验真接口。
---     发票池独立于报销单：一张发票可先入库，之后被某张报销单引用（use_flag 控制）。
+--     故后台识别线程成功回写 verify_status=1；字段独立保留以便后续接入验真接口。
+--     一张报销单可关联多张发票（invoice.claim_id）；同号码重复上传不拦截，提交审批时提示。
 -- ------------------------------------------------------------------------------------
 CREATE TABLE `invoice` (
   `id`                 int unsigned NOT NULL AUTO_INCREMENT            COMMENT '主键',
-  `invoice_no`         varchar(32)  DEFAULT NULL                       COMMENT '发票号码（唯一，用于重复报销校验；未识别成功时为NULL）',
+  `invoice_no`         varchar(32)  DEFAULT NULL                       COMMENT '发票号码（用于重复报销校验；未识别成功时为NULL）',
   `invoice_code`       varchar(32)  NOT NULL DEFAULT ''                COMMENT '发票代码',
   `invoice_type`       tinyint      NOT NULL DEFAULT 0                 COMMENT '发票类型：1增值税专票 2增值税普票 3电子发票 4火车票 5出租车票 6航空行程单 7其他',
   `invoice_date`       date         DEFAULT NULL                       COMMENT '开票日期',
@@ -327,12 +318,12 @@ CREATE TABLE `invoice` (
   `file_path`          varchar(255) NOT NULL DEFAULT ''                COMMENT '原件存储路径（图片/PDF/OFD）',
   `file_type`          tinyint      NOT NULL DEFAULT 1                 COMMENT '文件类型：1图片 2PDF 3OFD',
   `file_md5`           varchar(32)  NOT NULL DEFAULT ''                COMMENT '文件MD5，用于同一张发票重复上传拦截',
-  `ocr_status`         tinyint      NOT NULL DEFAULT 0                 COMMENT '识别状态：0待识别 1识别中 2识别成功 3识别失败',
+  `ocr_status`         tinyint      NOT NULL DEFAULT 0                 COMMENT '识别状态：0待识别 1识别中（后台线程识别中） 2识别成功 3识别失败',
   `ocr_confidence`     decimal(5,2) NOT NULL DEFAULT 0.00              COMMENT '整体识别置信度 0-100',
   `ocr_time`           datetime     DEFAULT NULL                       COMMENT '识别完成时间',
-  `verify_status`      tinyint      NOT NULL DEFAULT 0                 COMMENT '核验状态：0未核验 1核验通过 2核验失败（识别成功即核验通过）',
+  `verify_status`      tinyint      NOT NULL DEFAULT 0                 COMMENT '核验状态（发票识别结果）：0未核验（识别中/识别失败） 1核验通过（识别成功）',
   `verify_time`        datetime     DEFAULT NULL                       COMMENT '核验时间',
-  `verify_remark`      varchar(255) NOT NULL DEFAULT ''                COMMENT '核验说明',
+  `verify_remark`      varchar(255) NOT NULL DEFAULT ''                COMMENT '发票识别信息（发票号码、类型、开票日期；识别失败时为失败原因）',
   `claim_id`           int unsigned NOT NULL DEFAULT 0                 COMMENT '当前关联报销单ID，0表示未报销',
   `uploader_id`        int unsigned NOT NULL DEFAULT 0                 COMMENT '上传人用户ID',
   `use_flag`           tinyint      NOT NULL DEFAULT 0                 COMMENT '使用状态：0未使用 1已使用 2已作废',
@@ -342,7 +333,7 @@ CREATE TABLE `invoice` (
   `create_time`        datetime     NOT NULL DEFAULT CURRENT_TIMESTAMP  COMMENT '创建时间',
   `update_time`        datetime     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
   PRIMARY KEY (`id`),
-  UNIQUE KEY `uk_invoice_no` (`invoice_no`),
+  KEY `idx_invoice_no` (`invoice_no`),
   KEY `idx_invoice_code_date` (`invoice_code`,`invoice_date`),
   KEY `idx_seller_name` (`seller_name`),
   KEY `idx_claim_id` (`claim_id`),
@@ -443,7 +434,7 @@ CREATE TABLE `rule_condition` (
   `id`               int unsigned NOT NULL AUTO_INCREMENT             COMMENT '主键',
   `rule_id`          int unsigned NOT NULL                            COMMENT '所属规则ID',
   `group_no`         int          NOT NULL DEFAULT 1                  COMMENT '条件组序号',
-  `field_name`       varchar(64)  NOT NULL                            COMMENT '字段名，如 claim.total_amount / invoice.invoice_date / invoice.ocr_confidence',
+  `field_name`       varchar(64)  NOT NULL                            COMMENT '字段名，如 claim.total_amount / invoice.invoice_date / invoice.invoice_no',
   `field_label`      varchar(64)  NOT NULL DEFAULT ''                 COMMENT '字段中文名，仅用于展示',
   `operator`         varchar(16)  NOT NULL DEFAULT 'eq'               COMMENT '运算符：eq ne gt ge lt le between in not_in contains not_null',
   `field_value`      varchar(255) NOT NULL DEFAULT ''                 COMMENT '比较值；between/in 用逗号分隔',
@@ -555,7 +546,7 @@ CREATE TABLE `operation_log` (
   `id`               int unsigned NOT NULL AUTO_INCREMENT             COMMENT '主键',
   `user_id`          int unsigned NOT NULL DEFAULT 0                  COMMENT '操作人用户ID',
   `username`         varchar(32)  NOT NULL DEFAULT ''                 COMMENT '操作人账号快照',
-  `module`           varchar(64)  NOT NULL DEFAULT ''                 COMMENT '业务模块，如 报销单/规则引擎',
+  `module`           varchar(64)  NOT NULL DEFAULT ''                 COMMENT '业务模块，如 报销单/审批流程',
   `operation`        varchar(128) NOT NULL DEFAULT ''                 COMMENT '操作描述',
   `method`           varchar(255) NOT NULL DEFAULT ''                 COMMENT '请求方法签名',
   `request_uri`      varchar(255) NOT NULL DEFAULT ''                 COMMENT '请求地址',
@@ -604,7 +595,7 @@ INSERT INTO `user` (`id`,`username`,`password`,`real_name`,`employee_no`,`dept_i
 
 -- 9.4 角色
 INSERT INTO `role` (`id`,`role_code`,`role_name`,`data_scope`,`description`) VALUES
-(1,'ADMIN','系统管理员',1,'全部数据权限，负责用户、角色、规则维护'),
+(1,'ADMIN','系统管理员',1,'全部数据权限，负责用户、角色、规则与流程配置维护'),
 (2,'FINANCE','财务审核员',1,'全公司单据复核与付款，可查看全部报销单'),
 (3,'MANAGER','部门经理',2,'本部门数据权限，负责本部门报销审批'),
 (4,'EMPLOYEE','普通员工',3,'仅本人数据权限，发起报销申请');
@@ -616,17 +607,17 @@ INSERT INTO `permission` (`id`,`perm_code`,`perm_name`,`perm_type`,`parent_id`,`
 (3,'claim:add','报销单新增',3,0,'',3),
 (4,'claim:edit','报销单修改',3,0,'',4),
 (5,'claim:delete','报销单删除',3,0,'',5),
-(6,'claim:audit','机审结果复核',3,0,'',6),
 (7,'claim:approve','报销审批',3,0,'',7),
 (8,'invoice:upload','发票上传识别',3,0,'',8),
-(9,'invoice:view','发票查验',2,0,'/invoice/list',9),
 (10,'rule:view','规则列表',2,0,'/rule/list',10),
 (11,'rule:edit','规则维护',3,0,'',11),
 (12,'company:view','机构部门',2,0,'/company/list',12),
 (13,'company:edit','机构维护',3,0,'',13),
 (14,'user:view','用户管理',2,0,'/user/list',14),
 (15,'user:edit','用户维护',3,0,'',15),
-(16,'report:view','统计报表',2,0,'/report/index',16);
+(16,'report:view','统计报表',2,0,'/report/index',16),
+(17,'flow:view','流程配置',2,0,'/flow/config',17),
+(18,'flow:edit','流程维护',3,0,'',18);
 
 -- 9.6 用户角色
 INSERT INTO `user_role` (`user_id`,`role_id`) VALUES
@@ -635,13 +626,13 @@ INSERT INTO `user_role` (`user_id`,`role_id`) VALUES
 -- 9.7 角色权限
 INSERT INTO `role_permission` (`role_id`,`perm_id`) VALUES
 -- ADMIN：全部权限
-(1,1),(1,2),(1,3),(1,4),(1,5),(1,6),(1,7),(1,8),(1,9),(1,10),(1,11),(1,12),(1,13),(1,14),(1,15),(1,16),
--- FINANCE：查看全部单据、机审复核、发票查验、规则查看、公司查看、报表；同时可提交本人报销单
-(2,1),(2,2),(2,3),(2,4),(2,5),(2,6),(2,8),(2,9),(2,10),(2,12),(2,16),
+(1,1),(1,2),(1,3),(1,4),(1,5),(1,7),(1,8),(1,10),(1,11),(1,12),(1,13),(1,14),(1,15),(1,16),(1,17),(1,18),
+-- FINANCE：查看全部单据、规则查看、流程查看、公司查看、报表；同时可提交本人报销单
+(2,1),(2,2),(2,3),(2,4),(2,5),(2,8),(2,10),(2,12),(2,16),(2,17),
 -- MANAGER：查看本部门单据、审批、公司查看（受数据范围约束）、报表；同时可提交本人报销单与上传发票
-(3,1),(3,2),(3,3),(3,4),(3,5),(3,7),(3,8),(3,9),(3,12),(3,16),
+(3,1),(3,2),(3,3),(3,4),(3,5),(3,7),(3,8),(3,12),(3,16),
 -- EMPLOYEE：单据查询/新增/修改/删除、发票上传
-(4,1),(4,2),(4,3),(4,4),(4,5),(4,8),(4,9);
+(4,1),(4,2),(4,3),(4,4),(4,5),(4,8);
 
 -- 9.8 费用标准
 INSERT INTO `expense_standard` (`standard_code`,`standard_name`,`claim_type`,`expense_type`,`job_level`,`city_level`,`limit_amount`,`limit_unit`,`exceed_ratio`,`effective_date`,`remark`) VALUES
@@ -653,23 +644,27 @@ INSERT INTO `expense_standard` (`standard_code`,`standard_name`,`claim_type`,`ex
 ('STD-LOCAL-01','市内交通费',1,3,'0',0,80.00,1,0.00,'2026-01-01','按天限额');
 
 -- 9.9 审核规则（规则引擎核心配置）
-INSERT INTO `rule` (`id`,`rule_code`,`rule_name`,`rule_category`,`claim_type`,`expression`,`threshold_amount`,`threshold_value`,`action`,`risk_score`,`priority`,`description`) VALUES
-(1,'R001','发票重复报销校验',3,0,'#invoiceDuplicate == true',0.00,'',3,50,10,'发票号码在已报销记录中存在，判定为重复报销'),
-(2,'R002','发票与明细金额一致性校验',1,0,'#abs(#claim.invoiceAmount - #claim.totalAmount) > 0.01',0.01,'',3,40,20,'发票合计金额与报销明细合计金额差额超过0.01元'),
-(3,'R003','发票识别置信度校验',1,0,'#invoice.ocrConfidence < 80',0.00,'80',2,20,30,'OCR整体置信度低于80，提示人工核对原件'),
-(4,'R004','发票开具时限校验',5,0,'#dateDiff(#invoice.invoiceDate, #now) > 90',0.00,'90',2,15,40,'发票开具日期距提交日期超过90天'),
-(5,'R005','住宿费标准校验',2,1,'#item.amount > #standard.limitAmount * (1 + #standard.exceedRatio / 100)',0.00,'',3,30,50,'住宿费超出职级/城市级别对应的费用标准'),
-(7,'R007','大额报销强制复核',6,0,'#claim.totalAmount > 5000',5000.00,'',2,25,70,'单笔报销超过5000元，转财务人工复核'),
-(8,'R008','连号发票检测',1,0,'#serialInvoiceCount >= 3',0.00,'3',2,30,80,'同一销售方同日连号发票达3张及以上，存在拆单嫌疑');
+-- 口径：OCR 仅识别发票号码、发票类型、开票日期；发票金额、税额、销售方、识别置信度不可作为规则条件
+-- 求值：引擎仅按 rule_condition 可视化条件求值，expression 仅作说明保留
+INSERT INTO `rule` (`id`,`rule_code`,`rule_name`,`rule_category`,`claim_type`,`expression`,`field_scope`,`threshold_amount`,`threshold_value`,`action`,`risk_score`,`priority`,`description`) VALUES
+(1,'R001','发票重复报销校验',3,0,'#invoiceDuplicate == true','invoice.invoice_no',0.00,'',3,50,10,'发票号码在已提交/已报销记录中存在，判定为重复报销，提交审批时阻断'),
+(2,'R002','发票日期与费用发生日期校验',1,0,'#invoice.invoiceDate != null && #item.occurDate != null && #invoice.invoiceDate < #item.occurDate','invoice.invoice_date, item.occur_date',0.00,'',2,20,20,'发票开票日期早于明细费用发生日期，提示报销人核实票据与业务发生时间'),
+(3,'R003','发票识别结果校验',1,0,'#invoice.verifyStatus != 1 || #invoice.invoiceNo == null','invoice.verify_status, invoice.invoice_no',0.00,'',3,40,30,'发票识别失败或未识别到发票号码时阻断提交审批（与提交审批校验一致）'),
+(4,'R004','发票开具时限校验',5,0,'#dateDiff(#invoice.invoiceDate, #now) > 90','invoice.invoice_date',0.00,'90',2,15,40,'发票开具日期距提交日期超过90天，提示人工核对原件'),
+(5,'R005','住宿费标准校验',2,1,'#item.amount > #standard.limitAmount * (1 + #standard.exceedRatio / 100)','item.expense_type, item.amount, standard.limit_amount, standard.exceed_ratio',0.00,'',3,30,50,'住宿费超出职级/城市级别对应的费用标准'),
+(7,'R007','大额报销强制复核',6,0,'#claim.totalAmount > 5000','claim.total_amount',5000.00,'',2,25,70,'单笔报销超过5000元，转财务人工复核'),
+(8,'R008','同日连号发票检测',1,0,'#sameDaySerialInvoiceCount >= 3','invoice.invoice_no, invoice.invoice_date',0.00,'3',2,30,80,'同一开票日期内发票号码连号达3张及以上，存在拆单嫌疑（依据已识别的发票号码与开票日期）');
 
 -- 9.10 规则条件（可视化配置示例）
 INSERT INTO `rule_condition` (`rule_id`,`group_no`,`field_name`,`field_label`,`operator`,`field_value`,`value_type`,`logic_type`,`sort_no`) VALUES
 (1,1,'invoice.invoice_no','发票号码','in','claim_history.invoice_no',2,1,1),
-(3,1,'invoice.ocr_confidence','识别置信度','lt','80',1,1,1),
+(2,1,'invoice.invoice_date','开票日期','lt','item.occur_date',3,1,1),
+(3,1,'invoice.verify_status','核验状态','ne','1',1,1,1),
 (4,1,'invoice.invoice_date','开票日期','gt','now - 90d',3,1,1),
 (5,1,'item.expense_type','费用类型','eq','1',4,1,1),
 (5,1,'item.amount','报销金额','gt','standard.limit_amount',1,1,2),
-(7,1,'claim.total_amount','报销金额','gt','5000',1,1,1);
+(7,1,'claim.total_amount','报销金额','gt','5000',1,1,1),
+(8,1,'claim.same_day_serial_count','同日连号发票数','ge','3',1,1,1);
 
 -- 9.11 审批流程节点（默认流程：部门经理 -> 财务审核 -> 大额加总经理）
 INSERT INTO `flow_node` (`flow_code`,`flow_name`,`node_no`,`node_name`,`approver_type`,`approver_value`,`condition_expr`,`timeout_hours`) VALUES
